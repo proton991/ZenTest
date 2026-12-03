@@ -27,11 +27,18 @@ TEST(GITracingTest, MethodSwitchKeepsLightingAndBackendSelection)
         const rc::GIMethod method = static_cast<rc::GIMethod>(index);
         rc::SetGIMethod(settings, method);
         EXPECT_EQ(rc::GetGIMethod(settings), method);
-        EXPECT_EQ(settings.rayProvider, Provider::Voxel);
         EXPECT_FALSE(settings.indirectDiffuse);
         EXPECT_FALSE(settings.specularOcclusion);
-        EXPECT_FALSE(settings.rtShadows);
+        if (method != rc::GIMethod::PixelGather)
+        {
+            EXPECT_EQ(settings.rayProvider, Provider::Voxel);
+            EXPECT_FALSE(settings.rtShadows);
+        }
     }
+    // Pixel gather swaps in its own controls, including the tracing provider and shadows; leaving it restores these.
+    rc::SetGIMethod(settings, rc::GIMethod::ScreenProbes);
+    EXPECT_EQ(settings.rayProvider, Provider::Voxel);
+    EXPECT_FALSE(settings.rtShadows);
 }
 
 TEST(GITracingTest, EveryChoiceHasALabel)
@@ -203,7 +210,8 @@ TEST_F(LightingBackendControlsTest, DenoiserListsItsModeAndWarnsWhenReduced)
     EXPECT_EQ(text.find("Denoiser details"), std::string::npos);
 }
 
-// The optimal configuration shows what it resolved to on this device, and the matrix of combinations.
+// The optimal configuration shows what it resolved to on this device, and the matrix of the offered methods and tiers.
+// The other per-pixel methods and the ray-query tier remain fallbacks that are not offered.
 TEST_F(LightingBackendControlsTest, OptimalShowsTheResolvedChoice)
 {
     rc::VoxelGIRuntimeSettings settings;
@@ -219,6 +227,9 @@ TEST_F(LightingBackendControlsTest, OptimalShowsTheResolvedChoice)
     EXPECT_NE(text.find("All combinations"), std::string::npos);
     EXPECT_NE(text.find("RT pipeline"), std::string::npos);
     EXPECT_NE(text.find("Available"), std::string::npos);
+    EXPECT_NE(text.find("Pixel gather"), std::string::npos);
+    EXPECT_EQ(text.find("Per-pixel ReSTIR"), std::string::npos);
+    EXPECT_EQ(text.find("Ray queries"), std::string::npos);
     EXPECT_TRUE(settings.optimal);
     EXPECT_EQ(settings.cone.rayProvider, Provider::Auto);
 }
