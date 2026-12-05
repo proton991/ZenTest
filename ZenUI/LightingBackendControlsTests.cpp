@@ -172,11 +172,11 @@ TEST_F(LightingBackendControlsTest, ScreenProbesOnlyShowTheirActiveControls)
     std::string text = Draw(settings, true);
     EXPECT_NE(text.find("Reuse neighbors"), std::string::npos);
     EXPECT_NE(text.find("Pixel denoiser"), std::string::npos);
-    EXPECT_EQ(text.find("Probe layout"), std::string::npos);
+    EXPECT_EQ(text.find("Probe history frames"), std::string::npos);
     rc::SetGIMethod(settings, rc::GIMethod::ScreenProbes);
     text = Draw(settings, true);
     EXPECT_NE(text.find("Full-resolution probe gather"), std::string::npos);
-    EXPECT_NE(text.find("Probe layout"), std::string::npos);
+    EXPECT_NE(text.find("Probe history frames"), std::string::npos);
     EXPECT_NE(text.find("Probe filter"), std::string::npos);
     EXPECT_EQ(text.find("GI resolution"), std::string::npos);
     EXPECT_EQ(text.find("Spatial reuse"), std::string::npos);
