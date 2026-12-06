@@ -1,0 +1,13 @@
+#include "RenderCoreUnitFixture.h"
+
+#include "Modules/AsyncComputeLifetimeTests.inl"
+#include "Modules/RDGQueuePreferenceTests.inl"
+#include "Modules/RayTracingGraphTests.inl"
+#include "Modules/RDGScheduleTests.inl"
+#include "Modules/RDGDebugSnapshotTests.inl"
+#include "Modules/RDGGroupRecordingTests.inl"
+#include "Modules/RDGGraphicsVariantTests.inl"
+#include "Modules/RDGSubmissionHistoryTests.inl"
+#include "Modules/RDGScheduledSubmissionTests.inl"
+#include "Modules/RDGSubmissionFailureTests.inl"
+#include "Modules/VoxelAsyncComputeTests.inl"

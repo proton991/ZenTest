@@ -1,0 +1,268 @@
+{
+  "version": 1,
+  "packagePath": "E:\\Dev\\ZenEngine\\Cache\\SceneAssets\\MaterialPlayground\\material_playground.zenasset",
+  "sourcePath": "E:\\Dev\\ZenEngine\\Data\\Scenes\\MaterialPlayground\\material_playground.gltf",
+  "processingProfile": "reference",
+  "engineConfiguration": "# Copy to engine.cfg and adjust model_base_path for your asset checkout.\n# Relative model paths are resolved from this config's directory, independent of launch directory.\n# Optional default_model_path overrides default_model; absolute paths are also supported.\n# Optional camera_position=x,y,z overrides the initial eye when the glTF has no camera.\ndefault_model=Sponza\n# Use automatic framing above an AABB corner. Uncomment to set a custom initial eye.\n# camera_position=0.55,-0.15,0\nasync_compute=off\n# Swapchain present mode: default, fifo, fifo_relaxed, mailbox or immediate.\n# default follows --vsync: FIFO when on; IMMEDIATE, then MAILBOX, then FIFO when off.\n# Other values override --vsync and fall back to FIFO when the surface lacks them.\npresent_mode=default\n# GI: these keys, ZenApp --gi-<name> (name without voxel_gi_) and Rendering > GI settings share one\n# option list; ZenApp --help prints it, and the panel copies or saves the current values here.\n# optimal chooses the configuration for this GPU at startup: screen probes with the world cache,\n# gathered at native resolution, with the spatiotemporal denoiser. They trace with the hardware RT\n# pipeline and use ray-traced shadows with reuse; without an RT pipeline they trace the Compute\n# distance field and use shadow maps. A forced --backend=hardware on a ray-query-only GPU uses\n# per-pixel ReSTIR at automatic resolution instead. Measurements: Doc/HybridGI/GIConfiguration.md.\n# A configuration key below switches to custom; content keys keep optimal.\nvoxel_gi_enabled=true\nvoxel_gi_preset=optimal\n# Configuration:\n# voxel_gi_method=screen-probes|pixel-gather\n# voxel_gi_tracing=auto|compute|rt-pipeline\n# voxel_gi_pixel_resolution_divisor=auto|1|2|4\n# voxel_gi_restir_spatial_samples=1..4\n# voxel_gi_denoiser=spatiotemporal|temporal|spatial|off\n# voxel_gi_shadows=maps|ray-traced|ray-traced-reuse\n# shadow_map_resolution=1024\n# Content:\n# voxel_gi_indirect_intensity=1.0\n# voxel_gi_reflections=true\n# voxel_gi_shadow_enabled=true\n# Environment files: 2:1 HDR panoramas or RGBA16F/32F KTX/DDS cubemaps.\n# Relative paths resolve under Data/Textures; absolute paths are accepted too.\nenvironment_texture=papermill.ktx\nenvironment_lighting=true\nenvironment_intensity=1.0\nenvironment_rotation_degrees=0.0\nskybox_visible=true\n\n# Positions/ranges are in the centered, normalized renderer world coordinates.\n# Supported types: point, directional, spot. Colors are linear RGB.\n# Spot lights also use direction, inner_angle_degrees, outer_angle_degrees.\n# glTF lights are used when present; otherwise six lights surround the scene AABB.\n# Set scene_lighting_override=true to use the diagnostic lights below on an unlit asset.\n# light_count=0 disables analytic lights only with that override enabled.\nscene_lighting_override=false\nlight_count=5\n# Visible point/spot-light boxes; side length is in normalized world units.\nlight_markers.enabled=true\nlight_markers.size=0.03\n# Optional light.N.indirect_intensity (default 1) scales a light's GI and reflections without changing its direct\n# light; 0 removes the light from GI.\n# Four static lights inside Sponza's lower hall, below the first-floor ceiling.\nlight.0.type=point\nlight.0.position=-0.55,-0.25,-0.13\nlight.0.color=1,1,1\nlight.0.intensity=5\nlight.0.range=1000\nlight.1.type=point\nlight.1.position=0.55,-0.25,-0.13\nlight.1.color=1,1,1\nlight.1.intensity=5\nlight.1.range=1000\nlight.2.type=point\nlight.2.position=-0.55,-0.25,0.13\nlight.2.color=1,1,1\nlight.2.intensity=5\nlight.2.range=1000\nlight.3.type=point\nlight.3.position=0.55,-0.25,0.13\nlight.3.color=1,1,1\nlight.3.intensity=5\nlight.3.range=1000\nlight.4.type=point\nlight.4.position=1,1,0\nlight.4.color=0.2,0.4,1.0\nlight.4.intensity=2\nlight.4.range=4\nlight.4.enabled=true\nlight.4.casts_shadows=true\n\n# Demo animation uses the same runtime light API intended for later UI controls.\ndynamic_light.enabled=true\ndynamic_light.index=4\ndynamic_light.orbit_center=0,1,0\ndynamic_light.orbit_radius=1\ndynamic_light.angular_speed_degrees=45\n",
+  "configurationDirectory": "E:\\Dev\\ZenEngine\\Data",
+  "defaultEnvironment": "E:\\Dev\\ZenEngine\\Data\\Scenes\\MaterialPlayground\\playground_env.ktx",
+  "rendering": {
+    "scenePath": "E:\\Dev\\ZenEngine\\Data\\Scenes\\MaterialPlayground\\material_playground.gltf",
+    "normalizationCenter": [
+      0.0,
+      1.5,
+      0.3500000238418579
+    ],
+    "normalizationScale": 0.08064516377126521,
+    "algorithm": 1,
+    "lights": [
+      {
+        "id": 1,
+        "origin": 1,
+        "light": {
+          "type": 0,
+          "position": [
+            0.0,
+            0.040322581885632605,
+            0.29435484584238747
+          ],
+          "direction": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "intensity": 3.0,
+          "range": 0.0,
+          "innerAngleDegrees": 0.0,
+          "outerAngleDegrees": 45.0,
+          "enabled": true,
+          "castsShadows": true,
+          "includeEnclosureInGI": true
+        }
+      },
+      {
+        "id": 2,
+        "origin": 1,
+        "light": {
+          "type": 1,
+          "position": [
+            0.33064517146218736,
+            -0.06048387282844891,
+            0.036290321774338816
+          ],
+          "direction": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "color": [
+            1.0,
+            0.9,
+            0.72
+          ],
+          "intensity": 0.025,
+          "range": 0.0,
+          "innerAngleDegrees": 0.0,
+          "outerAngleDegrees": 45.0,
+          "enabled": true,
+          "castsShadows": true,
+          "includeEnclosureInGI": true
+        }
+      },
+      {
+        "id": 3,
+        "origin": 1,
+        "light": {
+          "type": 2,
+          "position": [
+            -0.16129032754253042,
+            0.07258064739413868,
+            0.09274193641422446
+          ],
+          "direction": [
+            0.0,
+            -0.15,
+            -0.988686
+          ],
+          "color": [
+            0.85,
+            0.95,
+            1.0
+          ],
+          "intensity": 0.06,
+          "range": 0.0,
+          "innerAngleDegrees": 18.0,
+          "outerAngleDegrees": 34.0,
+          "enabled": true,
+          "castsShadows": true,
+          "includeEnclosureInGI": true
+        }
+      },
+      {
+        "id": 4,
+        "origin": 1,
+        "light": {
+          "type": 1,
+          "position": [
+            0.16129032754253042,
+            -0.07661290558270195,
+            0.036290321774338816
+          ],
+          "direction": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "color": [
+            0.55,
+            0.85,
+            1.0
+          ],
+          "intensity": 0.015,
+          "range": 0.0,
+          "innerAngleDegrees": 0.0,
+          "outerAngleDegrees": 45.0,
+          "enabled": true,
+          "castsShadows": true,
+          "includeEnclosureInGI": true
+        }
+      }
+    ],
+    "cameraLight": {
+      "enabled": false,
+      "color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "intensity": 0.0025,
+      "range": 0.12,
+      "radius": 0.005,
+      "followDistance": 0.08,
+      "followCamera": true,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "environment": {
+      "texturePath": "E:\\Dev\\ZenEngine\\Data\\Scenes\\MaterialPlayground\\playground_env.ktx",
+      "intensity": 1.0,
+      "rotationDegrees": 0.0,
+      "lighting": true,
+      "skybox": true
+    },
+    "gi": {
+      "resolution": 128,
+      "cone": {
+        "rayProvider": 2,
+        "samples": 4,
+        "accelerationStructureBudgetMB": 0,
+        "referenceSamples": 0,
+        "historyFrames": 16,
+        "temporal": true,
+        "filter": true,
+        "indirectDiffuse": true,
+        "specularOcclusion": true,
+        "reflections": 2,
+        "fieldResolution": 64,
+        "indirectIntensity": 1.0,
+        "normalBiasVoxels": 1.5,
+        "shadows": true,
+        "rtShadows": true,
+        "analyticLighting": true,
+        "environmentLighting": true,
+        "emissiveLighting": true,
+        "restirGI": true,
+        "restirSpatial": true,
+        "restirSpecular": true,
+        "pixelResolutionDivisor": 2,
+        "rayTracingPipeline": true,
+        "referenceTileStride": 1,
+        "worldRadianceCache": true,
+        "nativeProbeBenchmark": false,
+        "radianceCache": false,
+        "localHistoryResponse": true,
+        "samplingPhase": 0,
+        "screenProbeGI": true,
+        "anchoredProbeHistoryFrames": 16,
+        "anchoredJunctionPlaneDiagnostic": false,
+        "anchoredJunctionStart": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "anchoredJunctionEnd": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "asyncCompute": 0,
+      "averagedReflectance": false,
+      "reflectanceBudgetBytes": 0,
+      "shadowMapResolution": 1024,
+      "optimal": false
+    },
+    "debug": {
+      "output": 0,
+      "linearDepth": true,
+      "minimum": 0.0,
+      "maximum": 10.0,
+      "lightId": 1,
+      "face": 0,
+      "axis": 2,
+      "slice": 0,
+      "mip": 0
+    },
+    "lightMarkers": false,
+    "lightMarkerSize": 0.02,
+    "normalMaps": true,
+    "includeLampShadesInGI": true
+  },
+  "camera": {
+    "eye": [
+      0.0,
+      0.05645161463988566,
+      0.43951614063066485
+    ],
+    "target": [
+      0.0,
+      -0.02822580731994283,
+      -0.14919355489957117
+    ],
+    "sceneScale": 1.0,
+    "aspect": 1.7777777777777777,
+    "verticalFovDegrees": 50.0,
+    "nearPlane": 0.001,
+    "farPlane": 20.0,
+    "orthographic": false
+  },
+  "run": {
+    "windowWidth": 1280,
+    "windowHeight": 720,
+    "renderWidth": 1280,
+    "renderHeight": 720,
+    "fullscreen": false,
+    "followWindow": false,
+    "vsync": false,
+    "presentMode": 0,
+    "rhiMode": 1,
+    "validation": false,
+    "gpuTimings": false,
+    "cameraMoveSpeed": 1.0,
+    "framesInFlight": 2,
+    "workerThreads": 8,
+    "shadowDepthBias": 1.25,
+    "shadowSlopeBias": 1.75
+  },
+  "animationEnabled": false,
+  "animationClip": 0,
+  "animationLoop": true
+}

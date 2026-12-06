@@ -1,4 +1,0 @@
-add_executable(UIDrawPacketTest UIDrawPacketTests.cpp LightingBackendControlsTests.cpp)
-target_link_libraries(UIDrawPacketTest PRIVATE ZenImGui gtest_main)
-add_test(NAME UIDrawPacketTest COMMAND UIDrawPacketTest)
-set_tests_properties(UIDrawPacketTest PROPERTIES LABELS "unit" TIMEOUT 120)

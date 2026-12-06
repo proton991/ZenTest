@@ -1,6 +1,0 @@
-add_executable(EditorModelTest EditorModelTests.cpp RenderGraphCaptureTests.cpp InspectorNavigationTests.cpp EnvironmentTests.cpp RenderingSettingsTests.cpp)
-target_include_directories(EditorModelTest PRIVATE "${ZEN_ENGINE_SOURCE_DIR}/tests/integration/ZenEditor")
-target_link_libraries(EditorModelTest PRIVATE ZenEditorModel gtest_main)
-target_compile_definitions(EditorModelTest PRIVATE ZEN_EDITOR_FIXTURES="${ZEN_ENGINE_SOURCE_DIR}/tests/integration/ZenEditor/Fixtures/")
-add_test(NAME EditorModelTest COMMAND EditorModelTest)
-set_tests_properties(EditorModelTest PROPERTIES LABELS "unit" TIMEOUT 120)

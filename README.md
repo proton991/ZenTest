@@ -1,33 +1,49 @@
 # ZenTest
 
-ZenTest contains component tests for ZenEngine. ZenFoundation and ZenRHI own their standalone suites. ZenEngine registers the cross-component suites and their fixtures from its own tests/integration directory.
+ZenTest owns the unified verification, rendering-correctness playground, and cross-component test architecture for ZenEngine. Low-level library suites stay in their own repositories (`ZenFoundation/tests`, `ZenAssetProcessor/tests`, and `ZenRHI/tests`).
 
-The engine includes this repository when `BUILD_TESTING=ON`. Initialize submodules
-with `git submodule update --init --recursive` before configuring ZenEngine.
+## Architecture
+
+| Pillar | Location | CTest Labels | Purpose |
+|---|---|---|---|
+| **RHI & Vulkan Contracts** | `ZenRHI/tests/` | `unit`, `gpu`, `policy` | Core RHI thread/executor/timing, SPIR-V reflection, Vulkan lifetimes, VMA block aliasing, BC4/BC5/BC7/HDR/3D/cube transfers, public API checks. |
+| **RenderCore Unit** | `ZenTest/RenderCore/Unit/` | `unit` | Modular Mock-RHI suites (zero `/bigobj`): RDG scheduling, hazards, pooling, uploads, voxel/GI graph invariants, shader reflection, ownership. |
+| **RenderCore GPU** | `ZenTest/RenderCore/GPU/` | `gpu`, `vulkan` | Shared-`VkDevice` Vulkan integration suites (`RenderCoreGPUTest`, `AssetUploadGPUTest`, `PresentationAndBindlessGPUTest`) with Vulkan validation & 0 VMA leaks. Set `ZENTEST_GPU_FULL_MATRIX=1` for the full 4-mode execution matrix. |
+| **App, Editor & UI** | `ZenTest/AppEditor/` | `unit`, `gpu`, `native`, `vulkan` | Consolidated runtime, camera/light path, asset assembly, window/platform, UI, and editor suites. |
+| **Visual & Perf Playgrounds** | `ZenTest/Playgrounds/` (`PG01`–`PG08`) + `ZenTest/Runner/` | `visual`, `perf` | 8 orthogonal procedural + specimen playgrounds evaluated with NVIDIA FLIP, Wang SSIM, UE5 local/global block error, chromatic/black-hole anomaly guards, exact projected glTF node masks, cached Tier-A Mitsuba 3 CUDA / Tier-B ZenApp references, and `ZenApp --profile` GPU/VRAM budgets. |
+| **Runner Self-Tests & Policy** | `ZenTest/SelfTests/` + `tools/` | `unit`, `policy` | Regression tests for metrics, masks, perf log parsing, exception scanning, and line endings. |
+
+## Quick Start
+
+Initialize submodules (`git submodule update --init --recursive`) and configure from the ZenEngine root:
 
 ```sh
-cmake --preset x64-windows-msvc-debug
-cmake --build --preset x64-windows-msvc-debug
-ctest --test-dir build/x64-windows-msvc-debug -L unit --output-on-failure
+cmake --preset x64-windows-msvc-release
+cmake --build --preset x64-windows-msvc-release
 ```
 
-The commands above run from the engine checkout. To configure ZenTest directly
-in a compiler developer shell:
+Run tiers via CTest or the unified Python orchestrator (`build/venv/Scripts/python.exe` with `tools/requirements-gi-quality.txt` installed):
 
 ```sh
-cmake -S . -B build -G Ninja -DZEN_ENGINE_SOURCE_DIR=/path/to/ZenEngine -DCMAKE_BUILD_TYPE=Debug
-cmake --build build
-ctest --test-dir build -L unit --output-on-failure
+# Fast CPU unit + policy checks
+ctest --test-dir build/x64-windows-msvc-release -L unit --output-on-failure
+
+# Real Vulkan GPU suites (validation required)
+ctest --test-dir build/x64-windows-msvc-release -L gpu --output-on-failure
+
+# Visual playgrounds (PG01-PG07) and perf micro-benches (PG08)
+build/venv/Scripts/python.exe ZenTest/Runner/zen_test.py list
+build/venv/Scripts/python.exe ZenTest/Runner/zen_test.py build-references --playground all
+build/venv/Scripts/python.exe ZenTest/Runner/zen_test.py run --tier visual --playground all
+build/venv/Scripts/python.exe ZenTest/Runner/zen_test.py run --tier perf
+
+# Full PR gate (policy + unit + gpu + visual)
+build/venv/Scripts/python.exe ZenTest/Runner/zen_test.py run --tier pr
 ```
 
-Native and Vulkan integration suites require a display, compatible GPU and Vulkan
-validation layers. `SDL3WindowProbe` remains a separately configured Windows probe;
-see its README. Application rendering and profiling use the engine's standalone
-`ZenApp` target with a prepared `.zenrender` setup. `MakeRuntimeFixture` creates a
-small package/setup for native startup checks. The retired scene demo, its UI and
-its dedicated integration tests are no longer built.
-Python test modules run through CTest with the engine tools on `PYTHONPATH`.
-The coverage-arithmetic script is also runnable directly.
+Visual and perf runs write machine-readable `report.json`, interactive `report.html`, and 5-panel diff contact sheets under `build/checks/zentest/`. Cached references live under `Cache/ZenTestReferences/v1/` and regenerate automatically when a scene or environment hash changes.
 
-Submodule checkouts start on a detached HEAD, so run `git switch main` before committing.
-Push changes here separately; ZenEngine uses the latest `main` from its next configure.
+## Notes
+
+- `SDL3WindowProbe` remains a separately configured manual Windows OS window diagnostic.
+- Submodule checkouts start on a detached HEAD, so run `git switch main` before committing in `ZenTest`. Push in dependency order (`ZenFoundation` -> `ZenRHI` / `ZenAssetProcessor` -> `ZenTest` -> `ZenEngine`).
