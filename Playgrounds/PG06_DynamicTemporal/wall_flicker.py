@@ -197,6 +197,58 @@ def _bright_sponza_wall(directory, setup, camera_path, exe):
     return [check, moving_check], build_provenance(exe, setup_path, [held, moving], meta)
 
 
+def _lantern_floor_shadow(directory, setup, exe):
+    """The entrance lantern crossbar casts a continuous, roughly three-pixel shadow at 4K."""
+    directory.mkdir(exist_ok=True)
+    setup = deepcopy(setup)
+    keys = [
+        dict(frame=1, eye=[-.0131709306, -.17, -.1170244191], target=[.1468252064, -.155, -.1181362489]),
+        dict(frame=7, eye=[-.0003659949, -.17, -.1174090403], target=[.1596339864, -.155, -.1173317008]),
+    ]
+    setup['camera'].update(eye=keys[0]['eye'], target=keys[0]['target'], sceneScale=1.3156621, verticalFovDegrees=70.)
+    for entry in setup['rendering']['lights']:
+        entry['light']['intensity'] = 3. if entry['id'] in (2, 3) else .1
+    setup['run'].update(windowWidth=3840, windowHeight=2160, renderWidth=3840, renderHeight=2160)
+    setup_path, path = directory / 'floor.zenrender', directory / 'camera.json'
+    write_json(setup_path, setup)
+    write_json(path, {'keys': keys})
+    prefix = directory / 'color'
+    command = run_zenapp([f'--setup={setup_path}', f'--camera-path={path}', '--frames=6', '--warmup-frames=32',
+                          '--fixed-step', '--windowed', '--vsync=0', '--no-ui', '--async-compute=0', '--backend=hardware',
+                          f'--capture={prefix}', '--capture-frames=4-6'], directory / 'zenapp.log', exe=exe)
+    # Endpoints on the floor inside the crossbar's geometric shadow from light 3.
+    # Reproject them at each pose, independently of the renderer's shadow image.
+    line = np.linspace([.37404532, -.26108875, -.12269519, 1.], [.38005391, -.26108876, -.06452383, 1.], 241)
+    coverage = []
+    poses = set()
+    for frame in (4, 5, 6):
+        ppm = Path(f'{prefix}.frame-{frame}.ppm')
+        meta = read_json(ppm.with_suffix('.ppm.json'))
+        if (meta['width'], meta['height'], meta['framebufferWidth'], meta['framebufferHeight']) != (3840, 2160) * 2:
+            raise ValueError('Lantern floor shadow requires a native 4K capture.')
+        poses.add(tuple(meta['projectionViewBits']))
+        matrix = np.asarray(meta['projectionViewBits'], dtype=np.uint32).view(np.float32).reshape(4, 4)
+        clip = line @ matrix
+        x, y = ((clip[:, :2] / clip[:, 3:] * .5 + .5) * [3840, 2160]).astype(int).T
+        with Image.open(ppm) as image:
+            gray = np.asarray(image.convert('L'))
+        center = np.minimum.reduce([gray[y + offset, x] for offset in (-1, 0, 1)])
+        shoulders = np.minimum(gray[y - 5, x], gray[y + 5, x])
+        lit = shoulders > 140  # Ignore crossings of other lantern bars.
+        if np.count_nonzero(lit) < 200:
+            raise ValueError(f'Insufficient lit floor beside the crossbar at frame {frame}.')
+        coverage.append(float(np.mean(center[lit] < .65 * shoulders[lit])))
+    if len(poses) != 3:
+        raise ValueError('Lantern floor check requires three distinct moving poses.')
+    failed = ['interrupted_crossbar_shadow'] if min(coverage) < .99 else []
+    check = dict(name='sponza_lantern_floor_shadow', view='sponza_wall_flicker', env='kloofendal_sun',
+                 oracle='temporal', passed=not failed, failed_checks=failed, coverage_by_frame=coverage,
+                 summary=f'4K moving camera, minimum crossbar shadow coverage {min(coverage):.1%}')
+    provenance = build_provenance(exe, setup_path, [command], meta)
+    provenance['cameraPathSHA256'] = file_sha256(path)
+    return check, provenance
+
+
 def run_wall_flicker(view, directory, scene_cache, exe):
     directory.mkdir(parents=True, exist_ok=True)
     eye, target = POSES[view]
@@ -230,4 +282,6 @@ def run_wall_flicker(view, directory, scene_cache, exe):
     if view == 'sponza_wall_flicker':
         bright_checks, provenance['brightWall'] = _bright_sponza_wall(directory / 'bright', setup, camera_path, exe)
         checks.extend(bright_checks)
+        floor, provenance['lanternFloor'] = _lantern_floor_shadow(directory / 'floor', setup, exe)
+        checks.append(floor)
     return checks, provenance
