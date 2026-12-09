@@ -37,6 +37,16 @@ def erode_mask(mask: np.ndarray, pixels: int = 2) -> np.ndarray:
     return np.asarray(eroded, dtype=np.uint8) > 127
 
 
+def dilate_mask(mask: np.ndarray, pixels: int = 2) -> np.ndarray:
+    """Exact Chebyshev binary dilation by `pixels` px (excludes silhouette AA fringes of ignored nodes)."""
+    if pixels <= 0 or not np.any(mask):
+        return mask.copy()
+    k = 2 * pixels + 1
+    img = Image.fromarray((mask.astype(np.uint8)) * 255, mode='L')
+    dilated = img.filter(ImageFilter.MaxFilter(size=k))
+    return np.asarray(dilated, dtype=np.uint8) > 127
+
+
 def _clip_triangle_near(v0: np.ndarray, v1: np.ndarray, v2: np.ndarray, eps: float = 1e-6) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """Clip a homogeneous clip-space triangle against z >= 0 (Vulkan near plane) and w > eps."""
     poly = [v0, v1, v2]
@@ -64,16 +74,16 @@ def _clip_triangle_near(v0: np.ndarray, v1: np.ndarray, v2: np.ndarray, eps: flo
     return [(poly[0], poly[i], poly[i + 1]) for i in range(1, len(poly) - 1)]
 
 
-def rasterize_node_ids(
+def rasterize_node_ids_and_depth(
     primitives: list[dict[str, Any]],
     pv_bits: list[int],
     width: int,
     height: int,
     skip_nodes: set[str] | None = None,
-) -> tuple[np.ndarray, list[str]]:
-    """Z-buffered software rasterization returning per-pixel node_id [H, W] int32 (-1 = sky) and node names."""
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Z-buffered software rasterization returning (node_id [H, W] int32, ndc_depth [H, W] float64, node names)."""
     pv = decode_projection_view(pv_bits)
-    depth_buf = np.full((height, width), np.inf, dtype=np.float32)
+    depth_buf = np.full((height, width), np.inf, dtype=np.float64)
     id_buf = np.full((height, width), -1, dtype=np.int32)
 
     node_names: list[str] = []
@@ -153,9 +163,21 @@ def rasterize_node_ids(
                 sub_depth = depth_buf[min_y:max_y + 1, min_x:max_x + 1]
                 closer = valid_z & (z_interp < sub_depth)
                 if np.any(closer):
-                    sub_depth[closer] = z_interp[closer].astype(np.float32)
+                    sub_depth[closer] = z_interp[closer]
                     id_buf[min_y:max_y + 1, min_x:max_x + 1][closer] = nid
 
+    return id_buf, depth_buf, node_names
+
+
+def rasterize_node_ids(
+    primitives: list[dict[str, Any]],
+    pv_bits: list[int],
+    width: int,
+    height: int,
+    skip_nodes: set[str] | None = None,
+) -> tuple[np.ndarray, list[str]]:
+    """Z-buffered software rasterization returning per-pixel node_id [H, W] int32 (-1 = sky) and node names."""
+    id_buf, _, node_names = rasterize_node_ids_and_depth(primitives, pv_bits, width, height, skip_nodes=skip_nodes)
     return id_buf, node_names
 
 

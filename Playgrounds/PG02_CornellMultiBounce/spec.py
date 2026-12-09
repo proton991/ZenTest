@@ -15,13 +15,12 @@ from common import (
     DEFAULT_SCENE_CACHE,
     DEFAULT_ZENAPP,
     cook_gltf,
-    load_capture_pair,
     make_base_setup,
     read_json,
     write_half_float_cube,
     write_json,
 )
-from metrics import MITSUBA_REF_THRESHOLDS, MetricThresholds
+from metrics import MITSUBA_REF_THRESHOLDS
 from playground_base import ViewSpec, build_views_references, evaluate_view
 from Playgrounds.generators.gltf_util import GltfBuilder, box_mesh, make_light_entry, quad_mesh, rot_y_quat, to_normalized
 from reference import load_gltf_primitives
@@ -31,20 +30,6 @@ import numpy as np
 PLAYGROUND_ID = 'PG02_CornellMultiBounce'
 DESCRIPTION = 'Closed Cornell Box: multi-bounce diffuse GI, red/green color bleed, WorldRadianceCache, tight creases'
 TIER = 'visual'
-
-PG02_THRESHOLDS = MetricThresholds(
-    max_flip_mean=0.075,
-    max_flip_p99=0.25,
-    max_energy_rel_err=0.14,
-    min_ssim=0.90,
-    max_local_block_err=0.20,
-    max_global_err=0.05,
-    ue5_channel_tol_8bit=18.0,
-    max_anomaly_fraction=0.001,
-    max_anomaly_pixels=5,
-    max_srgb_rmse=12.0,
-    max_p995_8bit=38.0,
-)
 
 
 def scene_dir(scene_cache: Path = DEFAULT_SCENE_CACHE) -> Path:
@@ -165,7 +150,7 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
     return manifest
 
 
-def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE, ref_spp: int = 64) -> list[ViewSpec]:
+def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE) -> list[ViewSpec]:
     m_path = scene_dir(scene_cache) / 'pg_manifest.json'
     if not m_path.is_file():
         generate(scene_cache)
@@ -179,13 +164,9 @@ def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE, ref_spp: int = 64) -> lis
             width=960,
             height=540,
             frames=64,
-            oracle='golden',
-            oracle_spp=64,
-            tier_a_mitsuba=True,
-            tier_a_spp=256,
+            mitsuba_spp=1024,
             specimens=v['specimens'],
-            thresholds=PG02_THRESHOLDS,
-            tier_a_thresholds=MITSUBA_REF_THRESHOLDS,
+            thresholds=MITSUBA_REF_THRESHOLDS,
             evaluate_whole_frame=True,
         )
         for v in m['views']
@@ -196,20 +177,15 @@ def build_references(
     *,
     scene_cache: Path = DEFAULT_SCENE_CACHE,
     cache_root: Path,
-    exe: Path = DEFAULT_ZENAPP,
     force: bool = False,
-    mitsuba_spp: int = 256,
-    engine_spp: int = 64,
-    oracle_mode: str = 'both',
+    mitsuba_spp: int = 1024,
 ) -> list[dict[str, Any]]:
     return build_views_references(
         PLAYGROUND_ID,
-        get_views(scene_cache, ref_spp=engine_spp),
+        get_views(scene_cache),
         cache_root=cache_root,
-        exe=exe,
         force=force,
         mitsuba_spp=mitsuba_spp,
-        oracle_mode=oracle_mode,
     )
 
 
@@ -221,7 +197,6 @@ def run_verify(
     exe: Path = DEFAULT_ZENAPP,
     rebuild_reference: bool = False,
     save_all_sheets: bool = False,
-    oracle_mode: str = 'both',
     view_filter: str | None = None,
 ) -> dict[str, Any]:
     views = get_views(scene_cache)
@@ -240,7 +215,6 @@ def run_verify(
             exe=exe,
             rebuild_reference=rebuild_reference,
             save_all_sheets=save_all_sheets,
-            oracle_mode=oracle_mode,
             primitives_cache=prim_cache,
         )
         all_checks.extend(checks)
@@ -248,11 +222,9 @@ def run_verify(
 
         # Physical multi-bounce invariants on wide_box
         if v.view_id == 'wide_box':
-            by_name: dict[str, dict[str, Any]] = {}
-            for c in checks:
-                by_name.setdefault(c['name'], c)
+            specimen_means = prov.get('specimen_mean_linear_rgb', {})
             # Ceiling receives ONLY indirect bounce (ceiling emitter is coplanar and point light is below)
-            ceil_rgb = by_name.get('ceiling', {}).get('cur_mean_linear_rgb')
+            ceil_rgb = specimen_means.get('ceiling')
             if ceil_rgb is not None:
                 ceil_luma = float(np.mean(ceil_rgb))
                 ok = ceil_luma > 0.015
@@ -267,8 +239,8 @@ def run_verify(
                     'anomaly_pixels': 0,
                 })
             # Tall box (near red wall) should be warmer than short box (near green wall)
-            tall_rgb = by_name.get('tall_box', {}).get('cur_mean_linear_rgb')
-            short_rgb = by_name.get('short_box', {}).get('cur_mean_linear_rgb')
+            tall_rgb = specimen_means.get('tall_box')
+            short_rgb = specimen_means.get('short_box')
             if tall_rgb is not None and short_rgb is not None:
                 tall_rg = tall_rgb[0] - tall_rgb[1]
                 short_gr = short_rgb[1] - short_rgb[0]

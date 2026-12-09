@@ -23,7 +23,7 @@ from common import (
     write_half_float_cube,
     write_json,
 )
-from metrics import MITSUBA_REF_THRESHOLDS, MetricThresholds
+from metrics import MITSUBA_REF_THRESHOLDS
 from playground_base import ViewSpec, build_views_references, evaluate_view
 from Playgrounds.generators.gltf_util import (
     GltfBuilder,
@@ -42,20 +42,6 @@ DESCRIPTION = 'Roughness ladder (0.04..0.85 across 0.08/0.40 handoffs), mirror c
 TIER = 'visual'
 
 ROUGHNESS_STEPS = [0.04, 0.08, 0.15, 0.25, 0.35, 0.40, 0.45, 0.60, 0.85]
-
-PG04_THRESHOLDS = MetricThresholds(
-    max_flip_mean=0.085,
-    max_flip_p99=0.28,
-    max_energy_rel_err=0.14,
-    min_ssim=0.88,
-    max_local_block_err=0.26,
-    max_global_err=0.07,
-    ue5_channel_tol_8bit=20.0,
-    max_anomaly_fraction=0.001,
-    max_anomaly_pixels=5,
-    max_srgb_rmse=14.0,
-    max_p995_8bit=48.0,
-)
 
 
 def scene_dir(scene_cache: Path = DEFAULT_SCENE_CACHE) -> Path:
@@ -202,11 +188,11 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
 
 
 # Rough conductors (r >= 0.60) lose 20-65% energy in Mitsuba's single-scatter GGX `principled` BSDF;
-# exclude them from strict Tier-A Mitsuba energy gating while keeping r=0.04..0.45 strictly gated.
-TIER_A_EXCLUDED_ROUGH_METALS = {'tile_r60', 'tile_r85', 'sphere_r60'}
+# exclude them from strict Mitsuba energy gating while keeping r=0.04..0.45 strictly gated.
+MITSUBA_EXCLUDED_ROUGH_METALS = {'tile_r60', 'tile_r85', 'sphere_r60'}
 
 
-def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE, ref_spp: int = 64) -> list[ViewSpec]:
+def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE) -> list[ViewSpec]:
     m_path = scene_dir(scene_cache) / 'pg_manifest.json'
     if not m_path.is_file():
         generate(scene_cache)
@@ -220,14 +206,10 @@ def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE, ref_spp: int = 64) -> lis
             width=960,
             height=540,
             frames=32,
-            oracle='golden',
-            oracle_spp=32,
-            tier_a_mitsuba=True,
-            tier_a_spp=256,
+            mitsuba_spp=1024,
             specimens=v['specimens'],
-            tier_a_exclude_specimens=TIER_A_EXCLUDED_ROUGH_METALS,
-            thresholds=PG04_THRESHOLDS,
-            tier_a_thresholds=MITSUBA_REF_THRESHOLDS,
+            exclude_specimens=MITSUBA_EXCLUDED_ROUGH_METALS,
+            thresholds=MITSUBA_REF_THRESHOLDS,
             evaluate_whole_frame=True,
         )
         for v in m['views']
@@ -238,20 +220,15 @@ def build_references(
     *,
     scene_cache: Path = DEFAULT_SCENE_CACHE,
     cache_root: Path,
-    exe: Path = DEFAULT_ZENAPP,
     force: bool = False,
-    mitsuba_spp: int = 256,
-    engine_spp: int = 64,
-    oracle_mode: str = 'both',
+    mitsuba_spp: int = 1024,
 ) -> list[dict[str, Any]]:
     return build_views_references(
         PLAYGROUND_ID,
-        get_views(scene_cache, ref_spp=engine_spp),
+        get_views(scene_cache),
         cache_root=cache_root,
-        exe=exe,
         force=force,
         mitsuba_spp=mitsuba_spp,
-        oracle_mode=oracle_mode,
     )
 
 
@@ -263,7 +240,6 @@ def run_verify(
     exe: Path = DEFAULT_ZENAPP,
     rebuild_reference: bool = False,
     save_all_sheets: bool = False,
-    oracle_mode: str = 'both',
     view_filter: str | None = None,
 ) -> dict[str, Any]:
     views = get_views(scene_cache)
@@ -281,7 +257,6 @@ def run_verify(
             exe=exe,
             rebuild_reference=rebuild_reference,
             save_all_sheets=save_all_sheets,
-            oracle_mode=oracle_mode,
             primitives_cache=prim_cache,
         )
         all_checks.extend(checks)

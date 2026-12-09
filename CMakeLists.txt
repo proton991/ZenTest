@@ -47,7 +47,7 @@ if(Python3_Interpreter_FOUND)
     if(TARGET ZenApp)
         add_test(NAME ZenTestPlaygroundsVisual
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/Runner/zen_test.py"
-                    run --tier visual --playground all --oracle tier-b --exe "$<TARGET_FILE:ZenApp>")
+                    run --tier visual --playground all --exe "$<TARGET_FILE:ZenApp>")
         set_tests_properties(ZenTestPlaygroundsVisual PROPERTIES LABELS "visual" TIMEOUT 450)
 
         add_test(NAME ZenTestPlaygroundsPerf

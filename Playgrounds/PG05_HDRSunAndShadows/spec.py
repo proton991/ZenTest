@@ -23,7 +23,7 @@ from common import (
     write_half_float_cube,
     write_json,
 )
-from metrics import MITSUBA_REF_THRESHOLDS, MetricThresholds
+from metrics import MITSUBA_REF_THRESHOLDS
 from playground_base import ViewSpec, build_views_references, evaluate_view
 from Playgrounds.generators.gltf_util import (
     GltfBuilder,
@@ -40,20 +40,6 @@ from reference import load_gltf_primitives
 PLAYGROUND_ID = 'PG05_HDRSunAndShadows'
 DESCRIPTION = 'HDR sun courtyard: thin 2-6px railings/flagpoles, arch, alpha-mask foliage, resting floor/wall decals'
 TIER = 'visual'
-
-PG05_THRESHOLDS = MetricThresholds(
-    max_flip_mean=0.075,
-    max_flip_p99=0.25,
-    max_energy_rel_err=0.12,
-    min_ssim=0.90,
-    max_local_block_err=0.22,
-    max_global_err=0.05,
-    ue5_channel_tol_8bit=18.0,
-    max_anomaly_fraction=0.001,
-    max_anomaly_pixels=5,
-    max_srgb_rmse=12.0,
-    max_p995_8bit=42.0,
-)
 
 
 def scene_dir(scene_cache: Path = DEFAULT_SCENE_CACHE) -> Path:
@@ -194,7 +180,7 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
     return manifest
 
 
-def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE, ref_spp: int = 64) -> list[ViewSpec]:
+def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE) -> list[ViewSpec]:
     m_path = scene_dir(scene_cache) / 'pg_manifest.json'
     if not m_path.is_file():
         generate(scene_cache)
@@ -208,13 +194,9 @@ def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE, ref_spp: int = 64) -> lis
             width=960,
             height=540,
             frames=32,
-            oracle='golden',
-            oracle_spp=32,
-            tier_a_mitsuba=True,
-            tier_a_spp=256,
+            mitsuba_spp=1024,
             specimens=v['specimens'],
-            thresholds=PG05_THRESHOLDS,
-            tier_a_thresholds=MITSUBA_REF_THRESHOLDS,
+            thresholds=MITSUBA_REF_THRESHOLDS,
             evaluate_whole_frame=True,
         )
         for v in m['views']
@@ -225,20 +207,15 @@ def build_references(
     *,
     scene_cache: Path = DEFAULT_SCENE_CACHE,
     cache_root: Path,
-    exe: Path = DEFAULT_ZENAPP,
     force: bool = False,
-    mitsuba_spp: int = 256,
-    engine_spp: int = 64,
-    oracle_mode: str = 'both',
+    mitsuba_spp: int = 1024,
 ) -> list[dict[str, Any]]:
     return build_views_references(
         PLAYGROUND_ID,
-        get_views(scene_cache, ref_spp=engine_spp),
+        get_views(scene_cache),
         cache_root=cache_root,
-        exe=exe,
         force=force,
         mitsuba_spp=mitsuba_spp,
-        oracle_mode=oracle_mode,
     )
 
 
@@ -250,7 +227,6 @@ def run_verify(
     exe: Path = DEFAULT_ZENAPP,
     rebuild_reference: bool = False,
     save_all_sheets: bool = False,
-    oracle_mode: str = 'both',
     view_filter: str | None = None,
 ) -> dict[str, Any]:
     views = get_views(scene_cache)
@@ -268,7 +244,6 @@ def run_verify(
             exe=exe,
             rebuild_reference=rebuild_reference,
             save_all_sheets=save_all_sheets,
-            oracle_mode=oracle_mode,
             primitives_cache=prim_cache,
         )
         all_checks.extend(checks)

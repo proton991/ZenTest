@@ -14,9 +14,9 @@ TEST_P(RayQueryIntegrationTest, WorldCacheDirectionalSamplesInheritResolveAndExp
             RHIFlags<RHIBufferUsageFlagBits> storage;
             storage.SetFlags(RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer);
             // Six indirect, six direct, the pixel seed, and its observed shading normal.
-            const uint32_t       sizes[] = {16 * 8, 16 * 14 * 16, 16 * 14 * 16, 16 * 12, WorldCacheLightingBytes};
-            const char*          names[] = {"GICacheKeys", "GICacheAccumulation", "GICacheResolved", "WorldCacheCells",
-                                            "WorldCacheLighting"};
+            const uint32_t sizes[] = {16 * 8, 16 * 14 * 16, 16 * 14 * 16, 16 * WorldCacheCellBytes, WorldCacheLightingBytes};
+            const char*    names[] = {"GICacheKeys", "GICacheAccumulation", "GICacheResolved", "WorldCacheCells",
+                                      "WorldCacheLighting"};
             HeapVector<uint32_t> zero(std::max(16u * 14u * 16u, WorldCacheLightingBytes) / sizeof(uint32_t), 0u);
             RHIBuffer*           cache[5]{};
             for (uint32_t index = 0; index < std::size(cache); ++index)

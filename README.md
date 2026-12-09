@@ -10,7 +10,7 @@ ZenTest owns the unified verification, rendering-correctness playground, and cro
 | **RenderCore Unit** | `ZenTest/RenderCore/Unit/` | `unit` | Modular Mock-RHI suites (zero `/bigobj`): RDG scheduling, hazards, pooling, uploads, voxel/GI graph invariants, shader reflection, ownership. |
 | **RenderCore GPU** | `ZenTest/RenderCore/GPU/` | `gpu`, `vulkan` | Shared-`VkDevice` Vulkan integration suites (`RenderCoreGPUTest`, `AssetUploadGPUTest`, `PresentationAndBindlessGPUTest`) with Vulkan validation & 0 VMA leaks. Set `ZENTEST_GPU_FULL_MATRIX=1` for the full 4-mode execution matrix. |
 | **App, Editor & UI** | `ZenTest/AppEditor/` | `unit`, `gpu`, `native`, `vulkan` | Consolidated runtime, camera/light path, asset assembly, window/platform, UI, and editor suites. |
-| **Visual & Perf Playgrounds** | `ZenTest/Playgrounds/` (`PG01`–`PG08`) + `ZenTest/Runner/` | `visual`, `perf` | 8 orthogonal procedural + specimen playgrounds evaluated with NVIDIA FLIP, Wang SSIM, UE5 local/global block error, chromatic/black-hole anomaly guards, exact projected glTF node masks, cached Tier-A Mitsuba 3 CUDA / Tier-B ZenApp references, and `ZenApp --profile` GPU/VRAM budgets. |
+| **Visual & Perf Playgrounds** | `ZenTest/Playgrounds/` (`PG01`–`PG08`) + `ZenTest/Runner/` | `visual`, `perf` | 8 orthogonal procedural + specimen playgrounds evaluated with NVIDIA FLIP, Wang SSIM, UE5 local/global block error, chromatic/black-hole anomaly guards, exact projected glTF node masks, cached Mitsuba 3 CUDA ground-truth references, and `ZenApp --profile` GPU/VRAM budgets. |
 | **Runner Self-Tests & Policy** | `ZenTest/SelfTests/` + `tools/` | `unit`, `policy` | Regression tests for metrics, masks, perf log parsing, exception scanning, and line endings. |
 
 ## Quick Start
@@ -42,6 +42,8 @@ build/venv/Scripts/python.exe ZenTest/Runner/zen_test.py run --tier pr
 ```
 
 Visual and perf runs write machine-readable `report.json`, interactive `report.html`, and 5-panel diff contact sheets under `build/checks/zentest/`. Cached references live under `Cache/ZenTestReferences/v1/` and regenerate automatically when a scene or environment hash changes.
+
+Run the four wall-flicker checks with `run --tier visual --playground PG06 --view-filter wall_flicker`. They hold the camera and then compare identical poses on opposite legs of a strafe. The NewSponza case uses the original Intel `NewSponza_Main_glTF_003.gltf` with imported point light 3 raised to 1. PG06 reads the source location from the editor cache or from `ZENTEST_SPONZA_GLTF`. Set `ZENTEST_SPONZA_PACKAGE` to an existing reference-profile cook of that source to reuse it.
 
 ## Notes
 

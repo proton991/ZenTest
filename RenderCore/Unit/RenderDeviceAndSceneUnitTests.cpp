@@ -1,4 +1,5 @@
 #include "RenderCoreUnitFixture.h"
+#include "AssetLib/SurfaceGeometry.h"
 
 TEST_F(RenderCoreTest, ShaderReplacementInvalidatesRecordedAndCompiledGraphs)
 {
@@ -1283,6 +1284,56 @@ TEST_F(RenderCoreTest, VoxelRadianceResourcesAreAllocatedOnlyOnDemand)
     gi.Destroy();
 
     volumes.Destroy();
+}
+
+TEST(SurfaceGeometryTest, GenerateSmoothTangentsAveragesSharedCornersAndPreservesAuthored)
+{
+    HeapVector<asset::Vertex> vertices(4u);
+    // Two angled triangles sharing edge (0, 2) with smooth averaged normals along the crease.
+    vertices[0].pos     = Vec4(0.0f, 0.0f, 0.0f, 1.0f);
+    vertices[0].normal  = Vec4(glm::normalize(Vec3(0.0f, 0.0f, 1.0f)), 0.0f);
+    vertices[0].uv0     = Vec2(0.5f, 0.0f);
+
+    vertices[1].pos     = Vec4(-1.0f, 0.0f, -0.5f, 1.0f);
+    vertices[1].normal  = Vec4(glm::normalize(Vec3(-0.5f, 0.0f, 1.0f)), 0.0f);
+    vertices[1].uv0     = Vec2(0.0f, 0.0f);
+
+    vertices[2].pos     = Vec4(0.0f, 1.0f, 0.0f, 1.0f);
+    vertices[2].normal  = Vec4(glm::normalize(Vec3(0.0f, 0.0f, 1.0f)), 0.0f);
+    vertices[2].uv0     = Vec2(0.5f, 1.0f);
+
+    vertices[3].pos     = Vec4(1.0f, 0.0f, -0.5f, 1.0f);
+    vertices[3].normal  = Vec4(glm::normalize(Vec3(0.5f, 0.0f, 1.0f)), 0.0f);
+    vertices[3].uv0     = Vec2(1.0f, 0.0f);
+    vertices[3].tangent = Vec4(0.0f, 1.0f, 0.0f, -1.0f); // Authored tangent must stay untouched.
+
+    const HeapVector<uint32_t> indices{1u, 0u, 2u, 0u, 3u, 2u};
+    asset::GenerateSmoothTangents(vertices, indices, 0u, static_cast<uint32_t>(indices.size()), {});
+
+    // Shared crease vertices average the left (+X/+Z) and right (+X/-Z) faces into smooth +X tangents.
+    for (uint32_t idx : {0u, 2u})
+    {
+        const Vec3 t(vertices[idx].tangent);
+        EXPECT_NEAR(glm::length(t), 1.0f, 1e-4f);
+        EXPECT_NEAR(glm::dot(t, Vec3(vertices[idx].normal)), 0.0f, 1e-4f);
+        EXPECT_NEAR(t.x, 1.0f, 1e-4f);
+        EXPECT_NEAR(t.y, 0.0f, 1e-4f);
+        EXPECT_NEAR(t.z, 0.0f, 1e-4f);
+        EXPECT_FLOAT_EQ(vertices[idx].tangent.w, 1.0f);
+    }
+    EXPECT_EQ(vertices[3].tangent, Vec4(0.0f, 1.0f, 0.0f, -1.0f));
+
+    // Rotating the UV transform by 90 degrees rotates the generated tangent from +X to -Y.
+    vertices[0].tangent = Vec4(0.0f);
+    vertices[1].tangent = Vec4(0.0f);
+    vertices[2].tangent = Vec4(0.0f);
+    asset::TangentUVTransform rotatedUV;
+    rotatedUV.row0 = Vec4(0.0f, -1.0f, 0.0f, 0.0f);
+    rotatedUV.row1 = Vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    asset::GenerateSmoothTangents(vertices, indices, 0u, static_cast<uint32_t>(indices.size()), {}, rotatedUV);
+    EXPECT_NEAR(vertices[0].tangent.x, 0.0f, 1e-4f);
+    EXPECT_NEAR(vertices[0].tangent.y, -1.0f, 1e-4f);
+    EXPECT_FLOAT_EQ(vertices[0].tangent.w, 1.0f);
 }
 
 #include "Modules/SceneCullingGraphTests.inl"

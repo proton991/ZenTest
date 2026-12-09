@@ -139,11 +139,8 @@ def cmd_build_references(args: argparse.Namespace) -> int:
         built = mod.build_references(
             scene_cache=args.scene_cache,
             cache_root=args.cache_dir,
-            exe=args.exe,
             force=args.force,
             mitsuba_spp=args.mitsuba_spp,
-            engine_spp=args.engine_spp,
-            oracle_mode=args.oracle,
         )
         print(f'  cached {len(built)} references for {mod.PLAYGROUND_ID}', flush=True)
     print(f'[build-references] completed in {time.perf_counter() - t0:.1f}s', flush=True)
@@ -181,7 +178,6 @@ def cmd_run(args: argparse.Namespace) -> int:
             if args.tier == 'visual':
                 kwargs['rebuild_reference'] = args.rebuild_references
                 kwargs['save_all_sheets'] = args.save_all_sheets
-                kwargs['oracle_mode'] = args.oracle or 'both'
                 if args.view_filter:
                     kwargs['view_filter'] = args.view_filter
             elif args.tier == 'perf' and args.include_sponza:
@@ -226,7 +222,6 @@ def cmd_run(args: argparse.Namespace) -> int:
         run_ctest_label(args.build_dir, 'gpu', run_dir / 'ctest-gpu.log')
         vis_args = argparse.Namespace(**vars(args))
         vis_args.tier = 'visual'
-        vis_args.oracle = args.oracle or 'tier-b'
         vis_args.output = run_dir / 'visual'
         rc = cmd_run(vis_args)
         write_json(run_dir / 'pr_summary.json', {'passed': rc == 0, 'elapsed_seconds': time.perf_counter() - t0})
@@ -247,21 +242,16 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument('--scene-cache', type=Path, default=DEFAULT_SCENE_CACHE)
     g.add_argument('--force', action='store_true')
 
-    b = sub.add_parser('build-references', help='Build or refresh cached Tier-A/Tier-B ground-truth references')
+    b = sub.add_parser('build-references', help='Build or refresh cached Mitsuba 3 CUDA ground-truth references')
     b.add_argument('--playground', default='all')
     b.add_argument('--scene-cache', type=Path, default=DEFAULT_SCENE_CACHE)
     b.add_argument('--cache-dir', type=Path, default=DEFAULT_REFERENCE_CACHE)
-    b.add_argument('--exe', type=Path, default=DEFAULT_ZENAPP)
-    b.add_argument('--mitsuba-spp', type=int, default=256)
-    b.add_argument('--engine-spp', type=int, default=64)
-    b.add_argument('--oracle', choices=('both', 'tier-a', 'tier-b'), default='both')
+    b.add_argument('--mitsuba-spp', type=int, default=1024)
     b.add_argument('--force', action='store_true')
 
     r = sub.add_parser('run', help='Execute a ZenTest tier (unit, gpu, visual, perf, pr)')
     r.add_argument('--tier', choices=('unit', 'gpu', 'visual', 'perf', 'pr'), default='visual')
     r.add_argument('--playground', default='all')
-    r.add_argument('--oracle', choices=('both', 'tier-a', 'tier-b'), default=None,
-                   help='Visual reference oracle: both (Tier-A Mitsuba + Tier-B golden), tier-a (Mitsuba only), or tier-b (golden only)')
     r.add_argument('--view-filter', default=None)
     r.add_argument('--build-dir', type=Path, default=DEFAULT_BUILD_DIR)
     r.add_argument('--scene-cache', type=Path, default=DEFAULT_SCENE_CACHE)

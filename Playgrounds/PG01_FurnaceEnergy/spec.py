@@ -22,8 +22,7 @@ from common import (
     write_half_float_cube,
     write_json,
 )
-from masks import build_specimen_masks
-from metrics import ENGINE_REF_THRESHOLDS, MITSUBA_REF_THRESHOLDS, MetricThresholds
+from metrics import MITSUBA_REF_THRESHOLDS
 from playground_base import ViewSpec, build_views_references, evaluate_view
 from Playgrounds.generators.gltf_util import GltfBuilder, sphere_mesh, to_normalized
 from reference import load_gltf_primitives
@@ -48,20 +47,6 @@ ALL_SPHERES = [
     'furnace_clearcoat',
     'furnace_anisotropy',
 ]
-
-PG01_THRESHOLDS = MetricThresholds(
-    max_flip_mean=0.055,
-    max_flip_p99=0.18,
-    max_energy_rel_err=0.08,
-    min_ssim=0.94,
-    max_local_block_err=0.14,
-    max_global_err=0.03,
-    ue5_channel_tol_8bit=14.0,
-    max_anomaly_fraction=0.001,
-    max_anomaly_pixels=5,
-    max_srgb_rmse=8.0,
-    max_p995_8bit=26.0,
-)
 
 
 def scene_dir(scene_cache: Path = DEFAULT_SCENE_CACHE) -> Path:
@@ -153,10 +138,11 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
 
 
 # Mitsuba `principled` uses single-scatter GGX (no Kulla-Conty multiscatter compensation on rough metals r >= 0.50).
-# Exclude furnace_metal_r060 from Tier-A Mitsuba energy gate; the analytic furnace oracle validates it instead.
-TIER_A_EXCLUDED_SPHERES = {'furnace_metal_r060'}
+# Exclude furnace_metal_r060 from the Mitsuba energy gate; the analytic furnace oracle validates it instead.
+MITSUBA_EXCLUDED_SPHERES = {'furnace_metal_r060'}
 
-def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE, ref_spp: int = 64) -> list[ViewSpec]:
+
+def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE) -> list[ViewSpec]:
     m_path = scene_dir(scene_cache) / 'pg_manifest.json'
     if not m_path.is_file():
         generate(scene_cache)
@@ -170,14 +156,10 @@ def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE, ref_spp: int = 64) -> lis
             width=640,
             height=360,
             frames=32,
-            oracle='golden',
-            oracle_spp=32,
-            tier_a_mitsuba=True,
-            tier_a_spp=256,
+            mitsuba_spp=1024,
             specimens=ALL_SPHERES,
-            tier_a_exclude_specimens=TIER_A_EXCLUDED_SPHERES,
-            thresholds=PG01_THRESHOLDS,
-            tier_a_thresholds=MITSUBA_REF_THRESHOLDS,
+            exclude_specimens=MITSUBA_EXCLUDED_SPHERES,
+            thresholds=MITSUBA_REF_THRESHOLDS,
             evaluate_whole_frame=True,
         )
         for v in m['views']
@@ -188,20 +170,15 @@ def build_references(
     *,
     scene_cache: Path = DEFAULT_SCENE_CACHE,
     cache_root: Path,
-    exe: Path = DEFAULT_ZENAPP,
     force: bool = False,
-    mitsuba_spp: int = 256,
-    engine_spp: int = 64,
-    oracle_mode: str = 'both',
+    mitsuba_spp: int = 1024,
 ) -> list[dict[str, Any]]:
     return build_views_references(
         PLAYGROUND_ID,
-        get_views(scene_cache, ref_spp=engine_spp),
+        get_views(scene_cache),
         cache_root=cache_root,
-        exe=exe,
         force=force,
         mitsuba_spp=mitsuba_spp,
-        oracle_mode=oracle_mode,
     )
 
 
@@ -213,7 +190,6 @@ def run_verify(
     exe: Path = DEFAULT_ZENAPP,
     rebuild_reference: bool = False,
     save_all_sheets: bool = False,
-    oracle_mode: str = 'both',
     view_filter: str | None = None,
 ) -> dict[str, Any]:
     views = get_views(scene_cache)
@@ -233,7 +209,6 @@ def run_verify(
             exe=exe,
             rebuild_reference=rebuild_reference,
             save_all_sheets=save_all_sheets,
-            oracle_mode=oracle_mode,
             primitives_cache=prim_cache,
         )
         all_checks.extend(checks)
@@ -241,14 +216,12 @@ def run_verify(
 
         # Analytic white-furnace energy conservation contract (L = rho * L0, L0 = 1.0)
         if v.env_id == 'white_furnace':
-            seen_analytic: set[str] = set()
-            for c in checks:
-                sp = c.get('name', '')
-                cur_mean = c.get('cur_mean_linear_rgb')
-                if sp in seen_analytic or cur_mean is None:
+            specimen_means = prov.get('specimen_mean_linear_rgb', {})
+            for sp in ALL_SPHERES:
+                cur_mean = specimen_means.get(sp)
+                if cur_mean is None:
                     continue
                 if sp in DIFFUSE_SPHERES:
-                    seen_analytic.add(sp)
                     expected = DIFFUSE_SPHERES[sp]
                     # Account for ~1-4% mutual sphere occlusion & dielectric F0=0.04 Fresnel split
                     mean_luma = float(np.mean(cur_mean))
@@ -271,7 +244,6 @@ def run_verify(
                         'anomaly_pixels': 0,
                     })
                 elif sp.startswith('furnace_metal'):
-                    seen_analytic.add(sp)
                     max_ch = float(np.max(cur_mean))
                     min_ch = float(np.min(cur_mean))
                     failed = []

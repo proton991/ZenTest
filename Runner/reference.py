@@ -1,8 +1,7 @@
-"""Unified Tier-A (Mitsuba 3 CUDA) and Tier-B (converged ZenApp) ground-truth reference engine."""
+"""Mitsuba 3 CUDA physical ground-truth reference engine."""
 from __future__ import annotations
 
 import base64
-import copy
 import gc
 import io
 import json
@@ -18,15 +17,12 @@ from PIL import Image
 
 from common import (
     DEFAULT_REFERENCE_CACHE,
-    DEFAULT_ZENAPP,
     SCHEMA_VERSION,
     file_sha256,
     json_sha256,
-    load_capture_pair,
     read_json,
     read_ktx_cubemap,
     reinhard_to_srgb_u8,
-    run_zenapp,
     write_json,
 )
 
@@ -126,6 +122,81 @@ def _node_matrix(node: dict[str, Any]) -> np.ndarray:
     return m
 
 
+def _tex_slot_info(tex_info: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not tex_info:
+        return None
+    tr = tex_info.get('extensions', {}).get('KHR_texture_transform', {})
+    return {
+        'uv_set': int(tr.get('texCoord', tex_info.get('texCoord', 0))),
+        'scale': [float(v) for v in tr.get('scale', [1.0, 1.0])],
+        'offset': [float(v) for v in tr.get('offset', [0.0, 0.0])],
+        'rotation': float(tr.get('rotation', 0.0)),
+    }
+
+
+def _generate_smooth_tangents(
+    positions: np.ndarray,
+    normals: np.ndarray | None,
+    uv: np.ndarray,
+    faces: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Generate angle-weighted smooth glTF tangents and bitangents matching SurfaceGeometry.cpp."""
+    n_verts = len(positions)
+    nrms = normals if normals is not None else np.zeros((n_verts, 3), dtype=np.float64)
+    if normals is None:
+        # Compute area-weighted vertex normals if absent
+        v0, v1, v2 = positions[faces[:, 0]], positions[faces[:, 1]], positions[faces[:, 2]]
+        fn = np.cross(v1 - v0, v2 - v0)
+        for k in range(3):
+            np.add.at(nrms, faces[:, k], fn)
+        nrms /= np.maximum(np.linalg.norm(nrms, axis=1, keepdims=True), 1e-12)
+
+    accum_t = np.zeros((n_verts, 3), dtype=np.float64)
+    accum_b = np.zeros((n_verts, 3), dtype=np.float64)
+    i0, i1, i2 = faces[:, 0], faces[:, 1], faces[:, 2]
+    p0, p1, p2 = positions[i0], positions[i1], positions[i2]
+    uv0, uv1, uv2 = uv[i0], uv[i1], uv[i2]
+
+    e1 = p1 - p0
+    e2 = p2 - p0
+    duv1 = uv1 - uv0
+    duv2 = uv2 - uv0
+    det = duv1[:, 0] * duv2[:, 1] - duv1[:, 1] * duv2[:, 0]
+    valid = np.abs(det) > 1e-12
+    inv_det = np.where(valid, 1.0 / np.where(valid, det, 1.0), 0.0)
+    tri_t = (e1 * duv2[:, 1:2] - e2 * duv1[:, 1:2]) * inv_det[:, None]
+    tri_b = (e2 * duv1[:, 0:1] - e1 * duv2[:, 0:1]) * inv_det[:, None]
+    t_len = np.linalg.norm(tri_t, axis=1, keepdims=True)
+    b_len = np.linalg.norm(tri_b, axis=1, keepdims=True)
+    ok = valid & (t_len[:, 0] > 1e-12) & (b_len[:, 0] > 1e-12)
+    tri_t = np.where(ok[:, None], tri_t / np.maximum(t_len, 1e-12), 0.0)
+    tri_b = np.where(ok[:, None], tri_b / np.maximum(b_len, 1e-12), 0.0)
+
+    corners = [
+        (i0, p1 - p0, p2 - p0),
+        (i1, p2 - p1, p0 - p1),
+        (i2, p0 - p2, p1 - p2),
+    ]
+    for ci, ea, eb in corners:
+        denom = np.linalg.norm(ea, axis=1) * np.linalg.norm(eb, axis=1)
+        cos_a = np.clip(np.sum(ea * eb, axis=1) / np.maximum(denom, 1e-12), -1.0, 1.0)
+        ang = np.where(denom > 1e-12, np.arccos(cos_a), 1.0)[:, None]
+        np.add.at(accum_t, ci, tri_t * ang)
+        np.add.at(accum_b, ci, tri_b * ang)
+
+    t_proj = accum_t - nrms * np.sum(nrms * accum_t, axis=1, keepdims=True)
+    tp_len = np.linalg.norm(t_proj, axis=1, keepdims=True)
+    # Fallback axis matching material_surface.glsl:64
+    axis = np.where(np.abs(nrms[:, 2:3]) < 0.999, np.array([[0.0, 0.0, 1.0]]), np.array([[0.0, 1.0, 0.0]]))
+    fallback_t = np.cross(axis, nrms)
+    fallback_t /= np.maximum(np.linalg.norm(fallback_t, axis=1, keepdims=True), 1e-12)
+    t_out = np.where(tp_len > 1e-12, t_proj / np.maximum(tp_len, 1e-12), fallback_t)
+    b_cross = np.cross(nrms, t_out)
+    handed = np.where(np.sum(b_cross * accum_b, axis=1, keepdims=True) < 0.0, -1.0, 1.0)
+    b_out = b_cross * handed
+    return t_out, b_out
+
+
 def load_gltf_primitives(gltf_path: Path | str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Parse a glTF 2.0 scene into ZenEngine-normalized world-space primitives + full material metadata."""
     path = Path(gltf_path)
@@ -189,8 +260,11 @@ def load_gltf_primitives(gltf_path: Path | str) -> tuple[list[dict[str, Any]], l
         cc_ext = ext.get('KHR_materials_clearcoat', {})
         dt_ext = ext.get('KHR_materials_diffuse_transmission', {})
         aniso_ext = ext.get('KHR_materials_anisotropy', {})
+        irid_ext = ext.get('KHR_materials_iridescence', {})
         em_str = ext.get('KHR_materials_emissive_strength', {}).get('emissiveStrength', 1.0)
         normal_tex = m.get('normalTexture')
+        occ_tex = m.get('occlusionTexture')
+        sg_tex = sg.get('specularGlossinessTexture') if sg else None
         materials.append(dict(
             index=idx,
             name=m.get('name', f'mat_{idx}'),
@@ -198,34 +272,73 @@ def load_gltf_primitives(gltf_path: Path | str) -> tuple[list[dict[str, Any]], l
             alpha_cutoff=float(m.get('alphaCutoff', 0.5)),
             double_sided=bool(m.get('doubleSided', False)),
             unlit='KHR_materials_unlit' in ext,
+            is_spec_gloss=sg is not None,
+            sg_specular_factor=np.asarray(sg.get('specularFactor', [1.0, 1.0, 1.0]), dtype=np.float64) if sg else np.zeros(3, dtype=np.float64),
+            sg_glossiness_factor=float(sg.get('glossinessFactor', 1.0)) if sg else 1.0,
+            sg_slot=_tex_slot_info(sg_tex),
+            sg_image=load_image(sg_tex, srgb=True),
             base_color=np.asarray(base_factor[:3], dtype=np.float64),
             alpha=float(base_factor[3]),
             metallic=0.0 if sg else float(pbr.get('metallicFactor', 1.0)),
             roughness=(1.0 - float(sg.get('glossinessFactor', 1.0))) if sg else float(pbr.get('roughnessFactor', 1.0)),
             emissive=np.asarray(m.get('emissiveFactor', [0, 0, 0]), dtype=np.float64) * float(em_str),
             emissive_tex_info=m.get('emissiveTexture'),
+            emissive_slot=_tex_slot_info(m.get('emissiveTexture')),
             emissive_image=load_image(m.get('emissiveTexture'), srgb=True),
             ior=float(ext.get('KHR_materials_ior', {}).get('ior', 1.5)),
+            has_specular_ext='KHR_materials_specular' in ext,
             specular_weight=float(spec_ext.get('specularFactor', 1.0)),
             specular_color=np.asarray(spec_ext.get('specularColorFactor', [1, 1, 1]), dtype=np.float64),
+            specular_slot=_tex_slot_info(spec_ext.get('specularTexture')),
+            specular_image=load_image(spec_ext.get('specularTexture'), srgb=False),
+            specular_color_slot=_tex_slot_info(spec_ext.get('specularColorTexture')),
+            specular_color_image=load_image(spec_ext.get('specularColorTexture'), srgb=True),
+            iridescence=float(irid_ext.get('iridescenceFactor', 0.0)),
+            iridescence_ior=float(irid_ext.get('iridescenceIor', 1.3)),
+            iridescence_thickness_min=float(irid_ext.get('iridescenceThicknessMinimum', 100.0)),
+            iridescence_thickness_max=float(irid_ext.get('iridescenceThicknessMaximum', 400.0)),
+            iridescence_slot=_tex_slot_info(irid_ext.get('iridescenceTexture')),
+            iridescence_image=load_image(irid_ext.get('iridescenceTexture'), srgb=False),
+            iridescence_thickness_slot=_tex_slot_info(irid_ext.get('iridescenceThicknessTexture')),
+            iridescence_thickness_image=load_image(irid_ext.get('iridescenceThicknessTexture'), srgb=False),
             transmission=float(trans_ext.get('transmissionFactor', 0.0)),
             thickness=float(vol_ext.get('thicknessFactor', 0.0)),
             attenuation_distance=float(vol_ext.get('attenuationDistance', float('inf'))),
             attenuation_color=np.asarray(vol_ext.get('attenuationColor', [1, 1, 1]), dtype=np.float64),
             clearcoat=float(cc_ext.get('clearcoatFactor', 0.0)),
             clearcoat_roughness=float(cc_ext.get('clearcoatRoughnessFactor', 0.0)),
+            coat_slot=_tex_slot_info(cc_ext.get('clearcoatTexture')),
+            coat_image=load_image(cc_ext.get('clearcoatTexture'), srgb=False),
+            coat_rough_slot=_tex_slot_info(cc_ext.get('clearcoatRoughnessTexture')),
+            coat_rough_image=load_image(cc_ext.get('clearcoatRoughnessTexture'), srgb=False),
+            coat_normal_slot=_tex_slot_info(cc_ext.get('clearcoatNormalTexture')),
+            coat_normal_image=load_image(cc_ext.get('clearcoatNormalTexture'), srgb=False),
+            coat_normal_scale=float(cc_ext.get('clearcoatNormalTexture', {}).get('scale', 1.0)),
             anisotropy=float(aniso_ext.get('anisotropyStrength', 0.0)),
+            anisotropy_rotation=float(aniso_ext.get('anisotropyRotation', 0.0)),
+            anisotropy_slot=_tex_slot_info(aniso_ext.get('anisotropyTexture')),
+            anisotropy_image=load_image(aniso_ext.get('anisotropyTexture'), srgb=False),
             diffuse_transmission=float(dt_ext.get('diffuseTransmissionFactor', 0.0)),
             diffuse_transmission_color=np.asarray(dt_ext.get('diffuseTransmissionColorFactor', [1, 1, 1]), dtype=np.float64),
+            diffuse_transmission_slot=_tex_slot_info(dt_ext.get('diffuseTransmissionTexture')),
+            diffuse_transmission_image=load_image(dt_ext.get('diffuseTransmissionTexture'), srgb=False),
+            diffuse_transmission_color_slot=_tex_slot_info(dt_ext.get('diffuseTransmissionColorTexture')),
+            diffuse_transmission_color_image=load_image(dt_ext.get('diffuseTransmissionColorTexture'), srgb=True),
             base_tex_info=base_tex,
+            base_slot=_tex_slot_info(base_tex),
             base_image=load_image(base_tex, srgb=True),
             trans_tex_info=trans_ext.get('transmissionTexture'),
             trans_image=load_image(trans_ext.get('transmissionTexture'), srgb=False),
             mr_tex_info=pbr.get('metallicRoughnessTexture'),
+            mr_slot=_tex_slot_info(pbr.get('metallicRoughnessTexture')),
             mr_image=load_image(pbr.get('metallicRoughnessTexture'), srgb=False),
             normal_tex_info=normal_tex,
+            normal_slot=_tex_slot_info(normal_tex),
             normal_image=load_image(normal_tex, srgb=False),
             normal_scale=float(normal_tex.get('scale', 1.0)) if normal_tex else 1.0,
+            occlusion_slot=_tex_slot_info(occ_tex),
+            occlusion_image=load_image(occ_tex, srgb=False),
+            occlusion_strength=float(occ_tex.get('strength', 1.0)) if occ_tex else 0.0,
         ))
 
     primitives: list[dict[str, Any]] = []
@@ -253,15 +366,29 @@ def load_gltf_primitives(gltf_path: Path | str) -> tuple[list[dict[str, Any]], l
                     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-20)
                 mat_idx = prim.get('material', -1)
                 mat = materials[mat_idx] if mat_idx >= 0 else None
-                uv_src = None
-                if mat:
-                    uv_src = mat['base_tex_info'] or mat['emissive_tex_info'] or mat['normal_tex_info'] or mat['mr_tex_info']
-                uv = extract_uv(uv_src, attrs, len(pos))
+                uv0 = accessor(attrs['TEXCOORD_0']) if 'TEXCOORD_0' in attrs else np.zeros((len(pos), 2), dtype=np.float64)
+                has_uv1 = 'TEXCOORD_1' in attrs
+                uv1 = accessor(attrs['TEXCOORD_1']) if has_uv1 else uv0.copy()
                 trans_uv = extract_uv(mat['trans_tex_info'] if mat else None, attrs, len(pos))
+                has_vcol = 'COLOR_0' in attrs
                 vcol = np.ones((len(pos), 4), dtype=np.float64)
-                if 'COLOR_0' in attrs:
+                if has_vcol:
                     c = accessor(attrs['COLOR_0'])
                     vcol[:, :c.shape[1]] = c
+
+                # Authored glTF TANGENT or smooth generated glTF tangents matching SurfaceGeometry.cpp
+                if 'TANGENT' in attrs:
+                    raw_t = accessor(attrs['TANGENT'])
+                    t_xyz = raw_t[:, :3] @ lin.T
+                    n_ref = normals if normals is not None else np.tile([0.0, 0.0, 1.0], (len(pos), 1))
+                    t_xyz = t_xyz - n_ref * np.sum(n_ref * t_xyz, axis=1, keepdims=True)
+                    t_xyz /= np.maximum(np.linalg.norm(t_xyz, axis=1, keepdims=True), 1e-12)
+                    t_w = raw_t[:, 3:4] * (-1.0 if flip else 1.0)
+                    tangents = t_xyz
+                    bitangents = np.cross(n_ref, tangents) * np.where(t_w < 0.0, -1.0, 1.0)
+                else:
+                    tangents, bitangents = _generate_smooth_tangents(pos, normals, uv0, faces)
+
                 primitives.append(dict(
                     node_name=node.get('name', f'node_{node_index}'),
                     mesh=node['mesh'],
@@ -270,10 +397,15 @@ def load_gltf_primitives(gltf_path: Path | str) -> tuple[list[dict[str, Any]], l
                     material=mat,
                     positions=pos,
                     normals=normals,
+                    tangents=tangents,
+                    bitangents=bitangents,
                     faces=faces,
-                    uv=uv,
+                    uv=uv0,
+                    uv1=uv1,
+                    has_uv1=has_uv1,
                     trans_uv=trans_uv,
                     vertex_color=vcol,
+                    has_vcol=has_vcol,
                 ))
         for child in node.get('children', []):
             visit(child, world)
@@ -373,121 +505,305 @@ def _ktx_to_mitsuba_equirect(ktx_path: Path, rotation_deg: float = 0.0, width: i
     return np.maximum(radiance.reshape(height, width, 3), 0.0).astype(np.float32)
 
 
-def _mitsuba_bsdf(mi, m: dict[str, Any] | None, *, enable_normal_maps: bool = True,
-                  vertex_color_mean: np.ndarray | None = None) -> dict[str, Any]:
+def _slot_needs_custom_uv(slot: dict[str, Any] | None) -> bool:
+    if not slot:
+        return False
+    return (
+        slot['uv_set'] != 0
+        or abs(slot['rotation']) > 1e-6
+        or abs(slot['scale'][0] - 1.0) > 1e-6
+        or abs(slot['scale'][1] - 1.0) > 1e-6
+        or abs(slot['offset'][0]) > 1e-6
+        or abs(slot['offset'][1]) > 1e-6
+    )
+
+
+def _make_rgb_tex(
+    mi,
+    factor_rgb: np.ndarray,
+    image: np.ndarray | None,
+    slot: dict[str, Any] | None,
+    *,
+    use_vcol: bool = False,
+    sqrt_result: bool = False,
+) -> dict[str, Any]:
+    fac = np.clip(np.asarray(factor_rgb, dtype=np.float64), 0.0, 1.0)
+    if sqrt_result:
+        fac = np.sqrt(fac)
+    if image is None and not use_vcol:
+        return {'type': 'rgb', 'value': fac.tolist()}
+    if image is not None and not _slot_needs_custom_uv(slot) and not use_vcol:
+        arr = image[..., :3].astype(np.float64) * fac[None, None, :]
+        if sqrt_result:
+            arr = np.sqrt(np.clip(image[..., :3].astype(np.float64) * np.clip(np.asarray(factor_rgb, dtype=np.float64), 0.0, 1.0)[None, None, :], 0.0, 1.0))
+        return {'type': 'bitmap', 'bitmap': mi.Bitmap(np.clip(arr, 0.0, 1.0).astype(np.float32)), 'raw': True}
+    d: dict[str, Any] = {
+        'type': 'gltf_uv_bitmap',
+        'factor': mi.ScalarColor3f(*fac.tolist()),
+        'use_vertex_color': bool(use_vcol),
+    }
+    if image is not None:
+        arr = np.sqrt(np.clip(image[..., :3], 0.0, 1.0)) if sqrt_result else np.clip(image[..., :3], 0.0, 1.0)
+        d['bitmap'] = {'type': 'bitmap', 'bitmap': mi.Bitmap(arr.astype(np.float32)), 'raw': True}
+    if slot is not None:
+        d['uv_set'] = int(slot['uv_set'])
+        d['scale_u'] = float(slot['scale'][0])
+        d['scale_v'] = float(slot['scale'][1])
+        d['offset_u'] = float(slot['offset'][0])
+        d['offset_v'] = float(slot['offset'][1])
+        d['rotation'] = float(slot['rotation'])
+    return d
+
+
+def _make_scalar_tex(
+    mi,
+    factor: float,
+    image: np.ndarray | None,
+    slot: dict[str, Any] | None,
+    *,
+    channel_idx: int = 0,
+    clamp_min: float = 0.0,
+    clamp_max: float = 1.0,
+) -> Any:
+    if image is None:
+        return float(np.clip(factor, clamp_min, clamp_max))
+    ch_arr = np.clip(image[..., channel_idx:channel_idx + 1].astype(np.float32) * float(factor), clamp_min, clamp_max)
+    if not _slot_needs_custom_uv(slot):
+        return {'type': 'bitmap', 'bitmap': mi.Bitmap(ch_arr), 'raw': True}
+    rgb_arr = np.repeat(ch_arr, 3, axis=-1)
+    return {
+        'type': 'gltf_uv_bitmap',
+        'bitmap': {'type': 'bitmap', 'bitmap': mi.Bitmap(rgb_arr), 'raw': True},
+        'factor': mi.ScalarColor3f(1.0, 1.0, 1.0),
+        'channel': 0,
+        'uv_set': int(slot['uv_set']) if slot else 0,
+        'scale_u': float(slot['scale'][0]) if slot else 1.0,
+        'scale_v': float(slot['scale'][1]) if slot else 1.0,
+        'offset_u': float(slot['offset'][0]) if slot else 0.0,
+        'offset_v': float(slot['offset'][1]) if slot else 0.0,
+        'rotation': float(slot['rotation']) if slot else 0.0,
+    }
+
+
+def _find_resting_decals(primitives: list[dict[str, Any]], norm_scale: float) -> set[int]:
+    """Identify coplanar resting BLEND decals matching RenderSceneGeometry.cpp:FindRestingDecals."""
+    max_dist = min(0.05 * float(norm_scale), 0.005)
+    opaque_tris: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    for p in primitives:
+        m = p['material']
+        if m is None:
+            continue
+        if m['alpha_mode'] == 'OPAQUE' and m['transmission'] <= 0.0 and m['diffuse_transmission'] <= 0.0:
+            pos = p['positions']
+            f = p['faces']
+            v0, v1, v2 = pos[f[:, 0]], pos[f[:, 1]], pos[f[:, 2]]
+            fn = np.cross(v1 - v0, v2 - v0)
+            fn_len = np.linalg.norm(fn, axis=1, keepdims=True)
+            ok = fn_len[:, 0] > 1e-12
+            if not np.any(ok):
+                continue
+            v0, v1, v2, fn = v0[ok], v1[ok], v2[ok], fn[ok] / fn_len[ok]
+            lo = np.minimum(np.minimum(v0, v1), v2) - max_dist
+            hi = np.maximum(np.maximum(v0, v1), v2) + max_dist
+            opaque_tris.append((v0, fn, lo, hi, p['positions'].min(axis=0) - max_dist))
+
+    resting: set[int] = set()
+    for idx, p in enumerate(primitives):
+        m = p['material']
+        if m is None or m['alpha_mode'] != 'BLEND' or m['transmission'] > 0.0 or m['diffuse_transmission'] > 0.0:
+            continue
+        pos = p['positions']
+        if len(pos) == 0:
+            continue
+        plo, phi = pos.min(axis=0), pos.max(axis=0)
+        # Approximate candidate plane normal from first valid triangle
+        f0 = p['faces'][0]
+        dn = np.cross(pos[f0[1]] - pos[f0[0]], pos[f0[2]] - pos[f0[0]])
+        dn_len = float(np.linalg.norm(dn))
+        if dn_len < 1e-12:
+            continue
+        dn /= dn_len
+        is_resting = True
+        for v in pos:
+            found_support = False
+            for v0, fn, lo, hi, _ in opaque_tris:
+                in_box = np.all((v >= lo) & (v <= hi), axis=1)
+                if not np.any(in_box):
+                    continue
+                aligned = np.abs(fn[in_box] @ dn) > 0.95
+                if not np.any(aligned):
+                    continue
+                dists = np.abs(np.sum((v - v0[in_box][aligned]) * fn[in_box][aligned], axis=1))
+                if float(dists.min()) <= max_dist:
+                    found_support = True
+                    break
+            if not found_support:
+                is_resting = False
+                break
+        if is_resting:
+            resting.add(idx)
+    return resting
+
+
+def _find_light_enclosures(primitives: list[dict[str, Any]], setup: dict[str, Any]) -> set[int]:
+    """Identify closed opaque emissive meshes enclosing a scene point light (matching RenderScene.cpp)."""
+    point_positions = [
+        np.asarray(e['light']['position'], dtype=np.float64)
+        for e in setup['rendering'].get('lights', [])
+        if e['light'].get('enabled', True) and e['light'].get('intensity', 0.0) > 0.0 and int(e['light']['type']) == 1
+    ]
+    if not point_positions:
+        return set()
+    enclosures: set[int] = set()
+    for idx, p in enumerate(primitives):
+        m = p['material']
+        if m is None or m['transmission'] > 0.0 or m['alpha_mode'] != 'OPAQUE':
+            continue
+        if not np.any(m['emissive'] > 0.0):
+            continue
+        lo, hi = p['positions'].min(axis=0), p['positions'].max(axis=0)
+        for lp in point_positions:
+            if np.all(lp >= lo - 1e-4) and np.all(lp <= hi + 1e-4):
+                enclosures.add(idx)
+                break
+    return enclosures
+
+
+def _opaque_gltf_bsdf(mi, m: dict[str, Any], base_color_param: Any) -> dict[str, Any]:
+    # Exact glTF 2.0 metallic-roughness + KHR_materials_specular/anisotropy/diffuse_transmission/iridescence/spec-gloss
+    # with energy-conserving Lambertian diffuse, dielectric F0=0.04 Fresnel, and Turquin multiscatter GGX.
+    rough_param = _make_scalar_tex(mi, m['roughness'], m['mr_image'], m['mr_slot'], channel_idx=1, clamp_min=0.02)
+    metal_param = _make_scalar_tex(mi, m['metallic'], m['mr_image'], m['mr_slot'], channel_idx=2, clamp_min=0.0)
+    base = {
+        'type': 'gltf_pbr',
+        'base_color': base_color_param,
+        'metallic': metal_param if isinstance(metal_param, dict) else {'type': 'uniform', 'value': float(metal_param)},
+        'roughness': rough_param if isinstance(rough_param, dict) else {'type': 'uniform', 'value': float(rough_param)},
+        'ior': float(m['ior']),
+    }
+    if m.get('is_spec_gloss'):
+        base['is_spec_gloss'] = True
+        base['sg_specular'] = _make_rgb_tex(mi, m['sg_specular_factor'], m['sg_image'], m['sg_slot'])
+        sg_g = _make_scalar_tex(mi, m['sg_glossiness_factor'], m['sg_image'], m['sg_slot'], channel_idx=3)
+        base['sg_glossiness'] = sg_g if isinstance(sg_g, dict) else {'type': 'uniform', 'value': float(sg_g)}
+    if m.get('has_specular_ext'):
+        sf_param = _make_scalar_tex(mi, m['specular_weight'], m['specular_image'], m['specular_slot'], channel_idx=3)
+        base['specular_factor'] = sf_param if isinstance(sf_param, dict) else {'type': 'uniform', 'value': float(sf_param)}
+        base['specular_color'] = _make_rgb_tex(mi, m['specular_color'], m['specular_color_image'], m['specular_color_slot'])
+    if m.get('iridescence', 0.0) > 0.0:
+        base['has_iridescence'] = True
+        ir_f = _make_scalar_tex(mi, m['iridescence'], m['iridescence_image'], m['iridescence_slot'], channel_idx=0)
+        base['irid_factor'] = ir_f if isinstance(ir_f, dict) else {'type': 'uniform', 'value': float(ir_f)}
+        base['irid_ior'] = float(max(m['iridescence_ior'], 1.0))
+        base['irid_thick_min'] = float(m['iridescence_thickness_min'])
+        base['irid_thick_max'] = float(m['iridescence_thickness_max'])
+        if m['iridescence_thickness_image'] is not None:
+            ir_t = _make_scalar_tex(mi, 1.0, m['iridescence_thickness_image'], m['iridescence_thickness_slot'], channel_idx=1)
+            base['irid_thick_tex'] = ir_t if isinstance(ir_t, dict) else {'type': 'uniform', 'value': float(ir_t)}
+    if m['anisotropy'] > 0.0:
+        base['anisotropy'] = float(m['anisotropy'])
+        base['anisotropy_rotation'] = float(m['anisotropy_rotation'])
+        base['has_tangent_attr'] = True
+        if m['anisotropy_image'] is not None:
+            base['anisotropy_tex'] = _make_rgb_tex(mi, np.ones(3), m['anisotropy_image'], m['anisotropy_slot'])
+    if m['diffuse_transmission'] > 0.0:
+        base['has_diff_trans'] = True
+        dt_f = _make_scalar_tex(
+            mi, m['diffuse_transmission'], m['diffuse_transmission_image'], m['diffuse_transmission_slot'], channel_idx=3
+        )
+        base['diff_trans_factor'] = dt_f if isinstance(dt_f, dict) else {'type': 'uniform', 'value': float(dt_f)}
+        base['diff_trans_color'] = _make_rgb_tex(
+            mi, m['diffuse_transmission_color'], m['diffuse_transmission_color_image'], m['diffuse_transmission_color_slot']
+        )
+    return base
+
+
+def _mitsuba_bsdf(
+    mi,
+    m: dict[str, Any] | None,
+    *,
+    enable_normal_maps: bool = True,
+    use_vcol: bool = False,
+    flip_normal_g: bool = False,
+    is_resting_decal: bool = False,
+    is_light_enclosure: bool = False,
+    ext_ior: float = 1.0,
+) -> dict[str, Any]:
     if m is None:
         return {'type': 'diffuse', 'reflectance': {'type': 'rgb', 'value': [0.5, 0.5, 0.5]}}
     if m.get('unlit'):
-        # Display-referred unlit cards do not emit GI into neighbors; use flat diffuse so neighbors stay unpolluted.
-        bc_unlit = np.clip(np.asarray(m['base_color'], dtype=np.float64), 0.0, 1.0).tolist()
-        return {'type': 'diffuse', 'reflectance': {'type': 'rgb', 'value': bc_unlit}}
+        return {
+            'type': 'gltf_unlit',
+            'color': _make_rgb_tex(mi, m['base_color'], m['base_image'], m['base_slot'], use_vcol=use_vcol),
+        }
 
     bc = np.asarray(m['base_color'], dtype=np.float64)
-    if vertex_color_mean is not None:
-        bc = bc * np.asarray(vertex_color_mean[:3], dtype=np.float64)
-    rgb = np.clip(bc, 0.0, 1.0).tolist()
-    base_color_param: dict[str, Any] = {'type': 'rgb', 'value': rgb}
-    if m['base_image'] is not None:
-        tex_rgb = np.clip(m['base_image'][..., :3] * bc[None, None, :], 0.0, 1.0).astype(np.float32)
-        base_color_param = {'type': 'bitmap', 'bitmap': mi.Bitmap(tex_rgb), 'raw': True}
+    base_color_param = _make_rgb_tex(mi, bc, m['base_image'], m['base_slot'], use_vcol=use_vcol)
 
     if m['transmission'] > 0.0:
+        int_ior = float(max(m['ior'], 1.01))
         if m['thickness'] <= 0.0:
-            # Thin single-sheet glass: full baseColor * transmission applied across the single sheet.
-            trans_tint = np.clip(bc * float(m['transmission']), 0.0, 1.0)
-            trans_param: dict[str, Any] = {'type': 'rgb', 'value': trans_tint.tolist()}
-            if m['base_image'] is not None:
-                ttex = np.clip(m['base_image'][..., :3] * trans_tint[None, None, :], 0.0, 1.0).astype(np.float32)
-                trans_param = {'type': 'bitmap', 'bitmap': mi.Bitmap(ttex), 'raw': True}
+            trans_tint = np.clip(bc, 0.0, 1.0)
+            trans_param = _make_rgb_tex(mi, trans_tint, m['base_image'], m['base_slot'], use_vcol=use_vcol)
             if m['roughness'] > 0.08:
-                base = {
+                # Smooth rough thin glass already transmits delta lights via NEE through its BTDF;
+                # wrapping it in GltfGlassShadowBSDF would double-count direct lighting.
+                base: dict[str, Any] = {
                     'type': 'principledthin',
                     'base_color': base_color_param,
                     'roughness': float(max(m['roughness'], 0.04)),
-                    'spec_trans': float(m['transmission']),
-                    'eta': float(max(m['ior'], 1.01)),
+                    'spec_trans': 1.0,
+                    'eta': int_ior,
                 }
             else:
                 base = {
                     'type': 'thindielectric',
-                    'int_ior': float(max(m['ior'], 1.01)),
+                    'int_ior': int_ior,
                     'ext_ior': 1.0,
                     'specular_transmittance': trans_param,
                 }
         else:
-            # Closed volume glass: sqrt(baseColor * transmission) per interface so entry + exit = baseColor * transmission.
-            iface_tint = np.sqrt(np.clip(bc * float(m['transmission']), 0.0, 1.0))
-            iface_param: dict[str, Any] = {'type': 'rgb', 'value': iface_tint.tolist()}
-            if m['base_image'] is not None:
-                itex = np.sqrt(np.clip(m['base_image'][..., :3] * bc[None, None, :] * float(m['transmission']), 0.0, 1.0)).astype(np.float32)
-                iface_param = {'type': 'bitmap', 'bitmap': mi.Bitmap(itex), 'raw': True}
-            if m['roughness'] > 0.08:
+            iface_param = _make_rgb_tex(
+                mi, bc, m['base_image'], m['base_slot'], use_vcol=use_vcol, sqrt_result=True
+            )
+            if abs(int_ior - ext_ior) < 1e-4 and m['roughness'] <= 0.08 and m['base_image'] is None and not use_vcol and np.all(bc >= 0.999):
+                # Index-matched nested dielectric boundary (e.g., ior 1.5 inside ior 1.5): pure medium transition.
+                base = {'type': 'null'}
+            elif m['roughness'] > 0.08:
                 base = {
                     'type': 'roughdielectric',
-                    'int_ior': float(max(m['ior'], 1.01)),
-                    'ext_ior': 1.0,
+                    'int_ior': int_ior,
+                    'ext_ior': float(ext_ior),
                     'alpha': float(max(m['roughness'] ** 2, 0.002)),
                     'specular_transmittance': iface_param,
                 }
             else:
-                base = {
+                inner_glass = {
                     'type': 'dielectric',
-                    'int_ior': float(max(m['ior'], 1.01)),
-                    'ext_ior': 1.0,
+                    'int_ior': int_ior,
+                    'ext_ior': float(ext_ior),
                     'specular_transmittance': iface_param,
                 }
-    elif m['diffuse_transmission'] > 0.0:
-        base = {
-            'type': 'principledthin',
-            'base_color': base_color_param,
-            'roughness': float(max(m['roughness'], 0.1)),
-            'diff_trans': float(min(m['diffuse_transmission'] * 2.0, 2.0)),
-        }
+                base = {
+                    'type': 'gltf_glass_shadow',
+                    'eta': int_ior / max(float(ext_ior), 1.0),
+                    'is_thin': False,
+                    'shadow_tint': iface_param,
+                    'bsdf': inner_glass,
+                }
+        if m['trans_image'] is not None or m['transmission'] < 1.0:
+            # Transmission mixes the opaque and dielectric responses independently of alpha coverage.
+            weight = _make_scalar_tex(mi, m['transmission'], m['trans_image'], _tex_slot_info(m['trans_tex_info']), channel_idx=0)
+            opaque = _opaque_gltf_bsdf(mi, m, base_color_param)
+            if m['double_sided']:
+                opaque = {'type': 'twosided', 'bsdf': opaque}
+            base = {'type': 'blendbsdf', 'weight': weight, 'bsdf_0': opaque, 'bsdf_1': base}
     else:
-        is_matte_lambert = (
-            m['mr_image'] is None
-            and float(m['metallic']) <= 0.01
-            and float(m['roughness']) >= 0.70
-            and float(m['clearcoat']) <= 0.0
-            and float(m['anisotropy']) <= 0.0
-            and float(m['specular_weight']) >= 0.99
-            and abs(float(m['ior']) - 1.5) <= 0.05
-        )
-        if is_matte_lambert:
-            # glTF 2.0 uses energy-conserving Lambertian diffuse; Mitsuba `principled` uses Disney Burley 2012
-            # retro-reflection (FD90) which violates energy conservation by +5.2% per bounce (+25% in Cornell multi-bounce).
-            base = {'type': 'diffuse', 'reflectance': base_color_param}
-        else:
-            rough_param: Any = float(max(m['roughness'], 0.03))
-            metal_param: Any = float(m['metallic'])
-            if m['mr_image'] is not None:
-                r_tex = np.clip(m['mr_image'][..., 1:2] * float(m['roughness']), 0.03, 1.0).astype(np.float32)
-                m_tex = np.clip(m['mr_image'][..., 2:3] * float(m['metallic']), 0.0, 1.0).astype(np.float32)
-                rough_param = {'type': 'bitmap', 'bitmap': mi.Bitmap(r_tex), 'raw': True}
-                metal_param = {'type': 'bitmap', 'bitmap': mi.Bitmap(m_tex), 'raw': True}
-
-            base = {
-                'type': 'principled',
-                'base_color': base_color_param,
-                'metallic': metal_param,
-                'roughness': rough_param,
-                'anisotropic': float(m['anisotropy']),
-                'clearcoat': float(m['clearcoat']),
-                'clearcoat_gloss': float(max(1.0 - m['clearcoat_roughness'], 0.0)),
-            }
-            # Match glTF KHR_materials_ior + KHR_materials_specular dielectric F0.
-            ior = float(m['ior'])
-            spec_w = float(m['specular_weight'])
-            if ior <= 0.0 or spec_w <= 0.0:
-                base['specular'] = 0.0
-            else:
-                diel_f0 = ((max(ior, 1.001) - 1.0) / (max(ior, 1.001) + 1.0)) ** 2
-                eff_f0 = min(diel_f0 * spec_w * float(np.mean(m['specular_color'])), 0.999)
-                eff_eta = (1.0 + math.sqrt(eff_f0)) / max(1.0 - math.sqrt(eff_f0), 1e-4)
-                base['eta'] = float(max(eff_eta, 1.001))
-
+        base = _opaque_gltf_bsdf(mi, m, base_color_param)
     if enable_normal_maps and m.get('normal_image') is not None:
         nrm = m['normal_image'][..., :3].astype(np.float32).copy()
+        if flip_normal_g:
+            nrm[..., 1] = 1.0 - nrm[..., 1]
         nscale = float(m.get('normal_scale', 1.0))
         if abs(nscale - 1.0) > 1e-5:
             xyz = nrm * 2.0 - 1.0
@@ -497,34 +813,55 @@ def _mitsuba_bsdf(mi, m: dict[str, Any] | None, *, enable_normal_maps: bool = Tr
             nrm = np.clip(xyz * 0.5 + 0.5, 0.0, 1.0).astype(np.float32)
         base = {
             'type': 'normalmap',
-            'normalmap': {'type': 'bitmap', 'bitmap': mi.Bitmap(nrm), 'raw': True},
+            'normalmap': _make_rgb_tex(mi, np.ones(3), nrm, m['normal_slot']),
             'bsdf': base,
         }
 
-    # Wrap opaque surfaces with twosided when double_sided=True (transmissive / principledthin BSDFs are already two-sided)
-    if m['double_sided'] and m['transmission'] <= 0.0 and m['diffuse_transmission'] <= 0.0:
-        base = {'type': 'twosided', 'bsdf': base}
+    if m['clearcoat'] > 0.0:
+        strength = _make_scalar_tex(mi, m['clearcoat'], m['coat_image'], m['coat_slot'], channel_idx=0)
+        roughness = _make_scalar_tex(mi, m['clearcoat_roughness'], m['coat_rough_image'], m['coat_rough_slot'], channel_idx=1)
+        weight = {'type': 'gltf_coat_weight', 'strength': strength}
+        coat = {'type': 'roughconductor', 'material': 'none', 'distribution': 'ggx',
+                'alpha': {'type': 'gltf_ggx_alpha', 'roughness': roughness}}
+        if enable_normal_maps and m['coat_normal_image'] is not None:
+            normal = mi.load_dict({'type': 'gltf_tangent_normal', 'scale': m['coat_normal_scale'],
+                                   'map': _make_rgb_tex(mi, np.ones(3), m['coat_normal_image'], m['coat_normal_slot'])})
+            weight['normal'] = normal
+            coat = {'type': 'normalmap', 'normalmap': normal, 'bsdf': coat}
+        base = {'type': 'blendbsdf', 'weight': weight, 'bsdf_0': base, 'bsdf_1': coat}
+
+    # Opaque/cutout/blend surfaces: two-sided wraps with `twosided`; single-sided backfaces pass through on view/bounce rays.
+    if m['transmission'] <= 0.0 and m['diffuse_transmission'] <= 0.0:
+        if m['double_sided']:
+            base = {'type': 'twosided', 'bsdf': base}
+        else:
+            base = {'type': 'gltf_single_sided', 'bsdf': base}
 
     if m['alpha_mode'] == 'MASK' and m['base_image'] is not None:
-        alpha_tex = (m['base_image'][..., 3] * m['alpha'] >= m['alpha_cutoff']).astype(np.float32)[..., None]
-        return {
+        alpha_tex = (m['base_image'][..., 3:4] * m['alpha'] >= m['alpha_cutoff']).astype(np.float32)
+        op_param = _make_scalar_tex(mi, 1.0, alpha_tex, m['base_slot'], channel_idx=0)
+        base = {
             'type': 'mask',
-            'opacity': {'type': 'bitmap', 'bitmap': mi.Bitmap(alpha_tex), 'raw': True},
+            'opacity': op_param,
             'bsdf': base,
         }
-    if m['alpha_mode'] == 'BLEND' and m['transmission'] <= 0.0:
-        # Use `mask` (with volpath integrator) instead of `blendbsdf(null, base)` so alpha=0 regions
-        # transmit NEE direct-light shadow rays cleanly instead of casting opaque square shadows.
-        if m['base_image'] is not None:
-            w_tex = np.clip(m['base_image'][..., 3:4] * float(m['alpha']), 0.0, 1.0).astype(np.float32)
-            opacity_param: Any = {'type': 'bitmap', 'bitmap': mi.Bitmap(w_tex), 'raw': True}
+    elif m['alpha_mode'] == 'BLEND' and m['transmission'] <= 0.0:
+        op_param = _make_scalar_tex(mi, m['alpha'], m['base_image'], m['base_slot'], channel_idx=3)
+        if is_resting_decal:
+            base = {
+                'type': 'gltf_resting_decal',
+                'opacity': op_param if isinstance(op_param, dict) else {'type': 'uniform', 'value': float(op_param)},
+                'bsdf': base,
+            }
         else:
-            opacity_param = float(np.clip(m['alpha'], 0.0, 1.0))
-        return {
-            'type': 'mask',
-            'opacity': opacity_param,
-            'bsdf': base,
-        }
+            base = {
+                'type': 'mask',
+                'opacity': op_param,
+                'bsdf': base,
+            }
+
+    if is_light_enclosure:
+        base = {'type': 'gltf_light_enclosure', 'bsdf': base}
     return base
 
 
@@ -534,16 +871,21 @@ def render_mitsuba_reference(
     *,
     width: int,
     height: int,
-    spp: int = 256,
-    max_depth: int = 8,
+    spp: int = 1024,
+    max_depth: int = 12,
     skip_nodes: set[str] | None = None,
 ) -> np.ndarray:
     """Render an independent converged CUDA Mitsuba 3 linear RGB float32 reference [H, W, 3]."""
     mi = setup_mitsuba('cuda')
+    from mitsuba_gltf import register_gltf_plugins
+    register_gltf_plugins()
+
     primitives, _, _norm = load_gltf_primitives(gltf_path)
     skip = skip_nodes or set()
+    norm_scale = float(_norm['scale'])
+    resting_decals = _find_resting_decals(primitives, norm_scale)
+    light_enclosures = _find_light_enclosures(primitives, setup)
 
-    needs_volpath = False
     scene_dict: dict[str, Any] = {'type': 'scene'}
 
     cam = setup['camera']
@@ -604,17 +946,11 @@ def render_mitsuba_reference(
             pos = np.asarray(light['position'], dtype=np.float64)
             d = np.asarray(light['direction'], dtype=np.float64)
             d /= max(float(np.linalg.norm(d)), 1e-12)
-            up = [0.0, 1.0, 0.0] if abs(d[1]) < 0.95 else [0.0, 0.0, 1.0]
             scene_dict[f'light_{li}'] = {
-                'type': 'spot',
-                'to_world': mi.ScalarTransform4f().look_at(
-                    origin=pos.tolist(),
-                    target=(pos + d).tolist(),
-                    up=up,
-                ),
-                'intensity': {'type': 'rgb', 'value': col.tolist()},
-                'cutoff_angle': float(light.get('outerAngleDegrees', 45.0)),
-                'beam_width': float(light.get('innerAngleDegrees', 25.0)),
+                'type': 'gltf_spot', 'axis': mi.ScalarVector3f(d.tolist()),
+                'inner': float(light.get('innerAngleDegrees', 25.0)),
+                'outer': float(light.get('outerAngleDegrees', 45.0)),
+                'point': {'type': 'point', 'position': pos.tolist(), 'intensity': {'type': 'rgb', 'value': col.tolist()}},
             }
 
     env = setup['rendering'].get('environment', {})
@@ -639,17 +975,78 @@ def render_mitsuba_reference(
                 'to_world': mi.ScalarTransform4f().rotate([0.0, 1.0, 0.0], 90.0 + rot_deg),
             }
 
-    enable_normal_maps = bool(setup['rendering'].get('normalMaps', True))
-    norm_scale = float(_norm['scale'])
+    # Identify enclosed solid dielectric volumes so nested boundaries use the enclosing medium's IOR and exterior medium.
+    solid_aabbs: dict[int, tuple[np.ndarray, np.ndarray, float]] = {}
     for idx, p in enumerate(primitives):
         if p['node_name'] in skip:
             continue
         m = p['material']
-        if m is not None and m['alpha_mode'] in ('MASK', 'BLEND'):
-            needs_volpath = True
-        vcol_mean = p['vertex_color'].mean(axis=0) if p.get('vertex_color') is not None else None
+        if m is not None and m['transmission'] > 0.0 and m['thickness'] > 0.0 and len(p['positions']) > 0:
+            lo = p['positions'].min(axis=0)
+            hi = p['positions'].max(axis=0)
+            solid_aabbs[idx] = (lo, hi, float(np.prod(np.maximum(hi - lo, 0.0))))
+    enclosing_volume: dict[int, int] = {}
+    for idx, (lo_i, hi_i, _) in solid_aabbs.items():
+        best_parent: int | None = None
+        best_vol = float('inf')
+        for j, (lo_j, hi_j, vol_j) in solid_aabbs.items():
+            if j == idx:
+                continue
+            if np.all(lo_j <= lo_i - 1e-5) and np.all(hi_j >= hi_i + 1e-5) and vol_j < best_vol:
+                best_vol = vol_j
+                best_parent = j
+        if best_parent is not None:
+            enclosing_volume[idx] = best_parent
+
+    def _build_interior_medium(m_vol: dict[str, Any] | None):
+        if (
+            m_vol is not None
+            and m_vol['transmission'] > 0.0
+            and m_vol['thickness'] > 0.0
+            and math.isfinite(m_vol['attenuation_distance'])
+            and m_vol['attenuation_distance'] > 0.0
+            and np.any(m_vol['attenuation_color'] < 0.9999)
+        ):
+            att_dist_norm = float(m_vol['attenuation_distance']) * norm_scale
+            att_col = np.clip(m_vol['attenuation_color'], 1e-6, 0.9995)
+            sigma_t = -np.log(att_col) / max(att_dist_norm, 1e-6)
+            max_s = float(np.max(sigma_t))
+            if max_s > 1e-6:
+                sig_norm = np.maximum(sigma_t / max_s, 1e-4)
+                return mi.load_dict({
+                    'type': 'homogeneous',
+                    'sigma_t': {'type': 'rgb', 'value': sig_norm.tolist()},
+                    'scale': max_s,
+                    'albedo': {'type': 'rgb', 'value': [0.0, 0.0, 0.0]},
+                })
+        return None
+
+    interior_media: dict[int, Any] = {idx: _build_interior_medium(primitives[idx]['material']) for idx in solid_aabbs}
+
+    enable_normal_maps = bool(setup['rendering'].get('normalMaps', True))
+    for idx, p in enumerate(primitives):
+        if p['node_name'] in skip:
+            continue
+        m = p['material']
+        parent_idx = enclosing_volume.get(idx)
+        ext_ior = float(max(primitives[parent_idx]['material']['ior'], 1.01)) if parent_idx is not None else 1.0
+        use_vcol = bool(p.get('has_vcol')) and np.any(np.abs(p['vertex_color'][:, :3] - 1.0) > 1e-4)
+        flip_normal_g = False
+        if enable_normal_maps and m is not None and m.get('normal_image') is not None:
+            n_ref = p['normals'] if p['normals'] is not None else np.tile([0.0, 0.0, 1.0], (len(p['positions']), 1))
+            handed = np.sum(np.cross(n_ref, p['tangents']) * p['bitangents'], axis=1)
+            flip_normal_g = float(np.mean(handed)) < 0.0
         props = mi.Properties()
-        props['bsdf'] = mi.load_dict(_mitsuba_bsdf(mi, m, enable_normal_maps=enable_normal_maps, vertex_color_mean=vcol_mean))
+        props['bsdf'] = mi.load_dict(_mitsuba_bsdf(
+            mi,
+            m,
+            enable_normal_maps=enable_normal_maps,
+            use_vcol=use_vcol,
+            flip_normal_g=flip_normal_g,
+            is_resting_decal=(idx in resting_decals),
+            is_light_enclosure=(idx in light_enclosures),
+            ext_ior=ext_ior,
+        ))
         if m is not None and not m.get('unlit') and np.any(m['emissive'] > 0.0):
             if m.get('emissive_image') is not None:
                 em_tex = np.maximum(m['emissive_image'][..., :3] * m['emissive'][None, None, :], 0.0).astype(np.float32)
@@ -659,32 +1056,28 @@ def render_mitsuba_reference(
                 })
             else:
                 props['emitter'] = mi.load_dict({'type': 'area', 'radiance': {'type': 'rgb', 'value': m['emissive'].tolist()}})
-        # Attach Beer-Lambert homogeneous absorption interior medium for closed KHR_materials_volume meshes.
-        if (
-            m is not None
-            and m['transmission'] > 0.0
-            and m['thickness'] > 0.0
-            and math.isfinite(m['attenuation_distance'])
-            and m['attenuation_distance'] > 0.0
-            and np.any(m['attenuation_color'] < 0.9999)
-        ):
-            att_dist_norm = float(m['attenuation_distance']) * norm_scale
-            # Keep every RGB channel of sigma_t strictly positive so Mitsuba volpath spectral tracking never divides 0/0.
-            att_col = np.clip(m['attenuation_color'], 1e-6, 0.9995)
-            sigma_t = -np.log(att_col) / max(att_dist_norm, 1e-6)
-            max_s = float(np.max(sigma_t))
-            if max_s > 1e-6:
-                sig_norm = np.maximum(sigma_t / max_s, 1e-4)
-                props['interior'] = mi.load_dict({
-                    'type': 'homogeneous',
-                    'sigma_t': {'type': 'rgb', 'value': sig_norm.tolist()},
-                    'scale': max_s,
-                    'albedo': {'type': 'rgb', 'value': [0.0, 0.0, 0.0]},
-                })
-                needs_volpath = True
+        # Attach Beer-Lambert homogeneous absorption interior (and exterior for nested volumes) medium.
+        if interior_media.get(idx) is not None:
+            props['interior'] = interior_media[idx]
+        if parent_idx is not None and interior_media.get(parent_idx) is not None:
+            props['exterior'] = interior_media[parent_idx]
         has_normals = p['normals'] is not None
         mesh = mi.Mesh(f'm_{idx}', vertex_count=len(p['positions']), face_count=len(p['faces']),
                        props=props, has_vertex_normals=has_normals, has_vertex_texcoords=True)
+        if m is not None and m['occlusion_image'] is not None and m['occlusion_strength'] > 0.0:
+            # The red channel is linear. Strength blends the attenuation toward one.
+            occlusion = 1.0 - m['occlusion_strength'] * (1.0 - m['occlusion_image'][..., :1])
+            tex = _make_scalar_tex(mi, 1.0, occlusion, m['occlusion_slot'], channel_idx=0)
+            mesh.add_texture_attribute('gltf_occlusion', mi.load_dict(tex))
+        if use_vcol:
+            mesh.add_attribute('vertex_color', 3, p['vertex_color'][:, :3].astype(np.float32).ravel().tolist())
+        if p.get('has_uv1'):
+            uv1_3 = np.concatenate([p['uv1'], np.zeros((len(p['positions']), 1), dtype=np.float64)], axis=-1)
+            mesh.add_attribute('vertex_uv1', 3, uv1_3.astype(np.float32).ravel().tolist())
+        needs_tb = m is not None and (m['anisotropy'] > 0.0 or m['coat_normal_image'] is not None)
+        if needs_tb:
+            mesh.add_attribute('vertex_tangent', 3, p['tangents'].astype(np.float32).ravel().tolist())
+            mesh.add_attribute('vertex_bitangent', 3, p['bitangents'].astype(np.float32).ravel().tolist())
         params = mi.traverse(mesh)
         params['vertex_positions'] = p['positions'].astype(np.float32).ravel()
         if has_normals:
@@ -695,154 +1088,23 @@ def render_mitsuba_reference(
         scene_dict[f'm_{idx}'] = mesh
 
     scene_dict['integrator'] = {
-        'type': 'volpath' if needs_volpath else 'path',
+        'type': 'gltf_volpath',
         'max_depth': int(max_depth),
     }
     scene = mi.load_dict(scene_dict)
     rendered = mi.render(scene, spp=int(spp))
-    return np.asarray(rendered, dtype=np.float32)
+    linear = np.maximum(np.asarray(rendered, dtype=np.float32), 0.0)
+    if hasattr(mi, 'OptixDenoiser'):
+        denoiser = mi.OptixDenoiser(input_size=(int(width), int(height)), albedo=False, normals=False, temporal=False)
+        linear = np.maximum(np.asarray(denoiser(mi.TensorXf(linear)), dtype=np.float32), 0.0)
+    return linear
 
 
-def render_zenapp_golden_reference(
-    setup: dict[str, Any],
-    work_dir: Path,
-    *,
-    width: int,
-    height: int,
-    supersample: int = 2,
-    frames: int = 96,
-    exe: Path = DEFAULT_ZENAPP,
-) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    """Render a Tier-B supersampled, temporally-settled ZenApp screen-probes golden reference.
-
-    Renders at (width*supersample x height*supersample) for `frames` frames and box-downsamples
-    linear RGB back to (width x height) to suppress aliasing and stochastic noise while retaining
-    exact glTF extension, WorldRadianceCache, and 2nd-bounce mirror shader semantics.
-    """
-    work_dir.mkdir(parents=True, exist_ok=True)
-    rw, rh = int(width) * int(supersample), int(height) * int(supersample)
-    ref_setup = copy.deepcopy(setup)
-    ref_setup['run'].update(
-        windowWidth=min(rw, 1920),
-        windowHeight=min(rh, 1080),
-        renderWidth=rw,
-        renderHeight=rh,
-        fullscreen=False,
-        followWindow=False,
-        vsync=False,
-    )
-    ref_setup['camera']['aspect'] = float(width) / float(height)
-    setup_path = work_dir / 'golden_setup.zenrender'
-    write_json(setup_path, ref_setup)
-    prefix = work_dir / 'golden_capture'
-    run_zenapp(
-        [
-            f'--setup={setup_path}',
-            '--fixed-step',
-            '--windowed',
-            f'--width={rw}',
-            f'--height={rh}',
-            '--backend=hardware',
-            '--gi-method=screen-probes',
-            '--no-ui',
-            '--vsync=0',
-            '--async-compute=0',
-            '--warmup-frames=0',
-            '--capture-linear-rgb',
-            f'--frames={frames}',
-            f'--capture={prefix}',
-            f'--capture-frames={frames}',
-        ],
-        work_dir / 'zenapp_golden.log',
-        exe=exe,
-    )
-    ppm = Path(f'{prefix}.frame-{frames}.ppm')
-    srgb_hi, linear_hi, meta = load_capture_pair(ppm)
-    if linear_hi is None:
-        raise RuntimeError(f'Golden ZenApp reference missing linear RGB beside {ppm}')
-    if supersample > 1:
-        linear = linear_hi.reshape(height, supersample, width, supersample, 3).mean(axis=(1, 3)).astype(np.float32)
-        srgb_u8 = np.asarray(
-            Image.fromarray(srgb_hi, mode='RGB').resize((width, height), Image.Resampling.BOX), dtype=np.uint8
-        )
-    else:
-        linear = linear_hi.astype(np.float32)
-        srgb_u8 = srgb_hi
-    return srgb_u8, linear, meta
+def reference_entry_dir(cache_root: Path, playground_id: str, view_id: str, env_id: str) -> Path:
+    return Path(cache_root) / playground_id / f'{view_id}__{env_id}__mitsuba'
 
 
-def render_zenapp_converged_reference(
-    setup: dict[str, Any],
-    work_dir: Path,
-    *,
-    width: int,
-    height: int,
-    reference_samples: int = 128,
-    frames: int = 16,
-    exe: Path = DEFAULT_ZENAPP,
-) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    """Render a Tier-B converged brute-force pixel-gather ZenApp reference (full-res, no spatial filter)."""
-    work_dir.mkdir(parents=True, exist_ok=True)
-    ref_setup = copy.deepcopy(setup)
-    ref_setup['run'].update(
-        windowWidth=int(width),
-        windowHeight=int(height),
-        renderWidth=int(width),
-        renderHeight=int(height),
-        fullscreen=False,
-        followWindow=False,
-        vsync=False,
-    )
-    ref_setup['camera']['aspect'] = float(width) / float(height)
-    cone = ref_setup['rendering']['gi']['cone']
-    cone.update(
-        rayProvider=2,
-        rayTracingPipeline=True,
-        screenProbeGI=False,
-        pixelResolutionDivisor=1,
-        referenceSamples=int(reference_samples),
-        temporal=True,
-        filter=False,
-        restirSpatial=False,
-    )
-    setup_path = work_dir / 'ref_setup.zenrender'
-    write_json(setup_path, ref_setup)
-    prefix = work_dir / 'ref_capture'
-    run_zenapp(
-        [
-            f'--setup={setup_path}',
-            '--fixed-step',
-            '--windowed',
-            f'--width={width}',
-            f'--height={height}',
-            '--backend=hardware',
-            '--gi-method=pixel-gather',
-            '--gi-pixel-resolution-divisor=1',
-            '--gi-denoiser=temporal',
-            '--no-ui',
-            '--vsync=0',
-            '--async-compute=0',
-            '--warmup-frames=0',
-            '--capture-linear-rgb',
-            f'--frames={frames}',
-            f'--capture={prefix}',
-            f'--capture-frames={frames}',
-        ],
-        work_dir / 'zenapp_ref.log',
-        exe=exe,
-    )
-    ppm = Path(f'{prefix}.frame-{frames}.ppm')
-    srgb_u8, linear, meta = load_capture_pair(ppm)
-    if linear is None:
-        raise RuntimeError(f'Converged ZenApp reference missing linear RGB file beside {ppm}')
-    return srgb_u8, linear, meta
-
-
-def reference_entry_dir(cache_root: Path, playground_id: str, view_id: str, env_id: str, tier: str) -> Path:
-    return Path(cache_root) / playground_id / f'{view_id}__{env_id}__{tier}'
-
-
-def compute_reference_key(gltf_path: Path, setup: dict[str, Any], tier: str, spp: int, width: int, height: int) -> dict[str, Any]:
+def compute_reference_key(gltf_path: Path, setup: dict[str, Any], spp: int, width: int, height: int) -> dict[str, Any]:
     env_p = Path(setup['rendering']['environment']['texturePath']) if setup['rendering']['environment'].get('texturePath') else None
     bin_p = Path(gltf_path).with_suffix('.bin')
     # Strip machine-specific absolute paths from setup hash while preserving all lighting/camera/GI parameters
@@ -854,9 +1116,9 @@ def compute_reference_key(gltf_path: Path, setup: dict[str, Any], tier: str, spp
         },
         'normalMaps': setup['rendering'].get('normalMaps', True),
     }
-    key = {
+    return {
         'schemaVersion': SCHEMA_VERSION,
-        'tier': tier,
+        'tier': 'mitsuba',
         'spp': int(spp),
         'width': int(width),
         'height': int(height),
@@ -864,10 +1126,8 @@ def compute_reference_key(gltf_path: Path, setup: dict[str, Any], tier: str, spp
         'binSHA256': file_sha256(bin_p) if bin_p.is_file() else None,
         'envSHA256': file_sha256(env_p) if env_p and env_p.is_file() else None,
         'setupKeySHA256': json_sha256(canonical_setup),
+        'mitsubaExporterVersion': 15,
     }
-    if tier == 'mitsuba':
-        key['mitsubaExporterVersion'] = 6
-    return key
 
 
 def get_or_build_reference(
@@ -876,22 +1136,20 @@ def get_or_build_reference(
     playground_id: str,
     view_id: str,
     env_id: str,
-    tier: str,
     gltf_path: Path,
     setup: dict[str, Any],
     width: int,
     height: int,
-    spp: int = 256,
+    spp: int = 1024,
     force: bool = False,
     skip_nodes: set[str] | None = None,
-    exe: Path = DEFAULT_ZENAPP,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    """Load a hash-verified cached reference or build it via Mitsuba CUDA (tier='mitsuba') or ZenApp (tier='engine')."""
-    entry_dir = reference_entry_dir(cache_root, playground_id, view_id, env_id, tier)
+    """Load a hash-verified cached Mitsuba 3 CUDA ground-truth reference or render and cache it."""
+    entry_dir = reference_entry_dir(cache_root, playground_id, view_id, env_id)
     meta_path = entry_dir / 'meta.json'
     lin_path = entry_dir / 'ref_linear.npy'
     png_path = entry_dir / 'ref_srgb.png'
-    expected_key = compute_reference_key(gltf_path, setup, tier, spp, width, height)
+    expected_key = compute_reference_key(gltf_path, setup, spp, width, height)
 
     if not force and meta_path.is_file() and lin_path.is_file() and png_path.is_file():
         try:
@@ -905,46 +1163,11 @@ def get_or_build_reference(
             pass
 
     entry_dir.mkdir(parents=True, exist_ok=True)
-    if tier == 'mitsuba':
-        linear = render_mitsuba_reference(
-            gltf_path, setup, width=width, height=height, spp=spp, max_depth=12, skip_nodes=skip_nodes
-        )
-        srgb_u8 = reinhard_to_srgb_u8(linear)
-        extra_meta: dict[str, Any] = {'oracle': 'mitsuba_cuda', 'spp': int(spp)}
-    elif tier == 'golden':
-        srgb_u8, linear, cap_meta = render_zenapp_golden_reference(
-            setup,
-            entry_dir / 'zenapp_golden',
-            width=width,
-            height=height,
-            supersample=1,
-            frames=int(spp),
-            exe=exe,
-        )
-        extra_meta = {
-            'oracle': 'zenapp_golden',
-            'frames': int(spp),
-            'projectionViewBits': cap_meta.get('projectionViewBits'),
-            'giMethod': cap_meta.get('giMethod'),
-        }
-    elif tier == 'engine':
-        srgb_u8, linear, cap_meta = render_zenapp_converged_reference(
-            setup,
-            entry_dir / 'zenapp_build',
-            width=width,
-            height=height,
-            reference_samples=spp,
-            frames=16,
-            exe=exe,
-        )
-        extra_meta = {
-            'oracle': 'zenapp_pixel_gather',
-            'referenceSamples': int(spp),
-            'projectionViewBits': cap_meta.get('projectionViewBits'),
-            'giMethod': cap_meta.get('giMethod'),
-        }
-    else:
-        raise ValueError(f'Unknown reference tier: {tier!r}')
+    linear = render_mitsuba_reference(
+        gltf_path, setup, width=width, height=height, spp=spp, max_depth=12, skip_nodes=skip_nodes
+    )
+    srgb_u8 = reinhard_to_srgb_u8(linear)
+    extra_meta: dict[str, Any] = {'oracle': 'mitsuba_cuda', 'spp': int(spp)}
 
     np.save(lin_path, linear.astype(np.float32))
     Image.fromarray(srgb_u8, mode='RGB').save(png_path)

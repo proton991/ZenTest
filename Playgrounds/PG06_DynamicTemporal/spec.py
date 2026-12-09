@@ -1,12 +1,14 @@
 """PG06_DynamicTemporal: Deterministic multi-frame temporal stability, cut, moving-light & sliding-blocker replays.
 
-Runs 3 short fixed-step ZenApp replays (960x540, 48-64 frames):
+Runs fixed-step ZenApp replays:
   1. `camera_orbit_cut`: Orbit + hard cut back to start pose -> checks matched-pose consistency,
      disocclusion recovery without NaN/black flash, and held temporal shimmer.
   2. `light_move_toggle`: Point light toggles off/on & moves across room -> checks WorldRadianceCache
      direct/indirect response, dynamic range, and settling speed.
   3. `blocker_slide`: Sliding opaque door moves across a lit wall -> checks dynamic TLAS update
      and indirect shadow settling without trailing ghosting.
+  4. The material wall and the original NewSponza brick wall beside light 3 have separate
+     stationary and moving-camera flicker checks.
 """
 from __future__ import annotations
 
@@ -29,10 +31,16 @@ from common import (
     write_json,
 )
 from masks import erode_mask
-from metrics import LUMA_WEIGHTS, MITSUBA_REF_THRESHOLDS, evaluate_temporal_stability
+from metrics import (
+    LUMA_WEIGHTS,
+    MITSUBA_REF_THRESHOLDS,
+    evaluate_reprojected_motion_stability,
+    evaluate_temporal_stability,
+)
 from playground_base import _load_or_rasterize_node_ids, evaluate_capture_against_oracle
 from Playgrounds.generators.gltf_util import GltfBuilder, box_mesh, make_light_entry, quad_mesh, to_normalized
 from reference import get_or_build_reference, load_gltf_primitives
+from Playgrounds.PG06_DynamicTemporal.wall_flicker import POSES, run_wall_flicker
 
 PLAYGROUND_ID = 'PG06_DynamicTemporal'
 DESCRIPTION = 'Deterministic temporal replays: camera orbit + hard cut, moving/toggling light, sliding opaque blocker'
@@ -183,14 +191,9 @@ def build_references(
     *,
     scene_cache: Path = DEFAULT_SCENE_CACHE,
     cache_root: Path,
-    exe: Path = DEFAULT_ZENAPP,
     force: bool = False,
-    mitsuba_spp: int = 256,
-    engine_spp: int = 64,
-    oracle_mode: str = 'both',
+    mitsuba_spp: int = 1024,
 ) -> list[dict[str, Any]]:
-    if oracle_mode not in ('both', 'tier-a'):
-        return []
     m_path = scene_dir(scene_cache) / 'pg_manifest.json'
     if not m_path.is_file():
         generate(scene_cache)
@@ -201,14 +204,12 @@ def build_references(
         playground_id=PLAYGROUND_ID,
         view_id='camera_orbit_cut',
         env_id='soft_sky',
-        tier='mitsuba',
         gltf_path=Path(m['gltf']),
         setup=setup,
         width=640,
         height=360,
         spp=int(mitsuba_spp),
         force=force,
-        exe=exe,
     )
     return [{'view': 'camera_orbit_cut', 'env': 'soft_sky', 'oracle': 'mitsuba', 'spp': int(mitsuba_spp), 'meta': meta}]
 
@@ -221,7 +222,6 @@ def run_verify(
     exe: Path = DEFAULT_ZENAPP,
     rebuild_reference: bool = False,
     save_all_sheets: bool = False,
-    oracle_mode: str = 'both',
     view_filter: str | None = None,
 ) -> dict[str, Any]:
     m_path = scene_dir(scene_cache) / 'pg_manifest.json'
@@ -240,7 +240,8 @@ def run_verify(
         cdir = pg_out / 'camera_orbit_cut'
         cdir.mkdir(exist_ok=True)
         prefix = cdir / 'frame'
-        capture_frames = [18, 19, 20, 38, 41, 52, 56, 57, 58, 59, 60]
+        orbit_frames = list(range(24, 35))
+        capture_frames = [18, 19, 20, *orbit_frames, 38, 41, 52, 56, 57, 58, 59, 60]
         cmd = run_zenapp(
             [
                 f'--setup={setup_path}',
@@ -258,7 +259,34 @@ def run_verify(
         meta_20, meta_60 = loaded[20][2], loaded[60][2]
         assert meta_20['projectionViewBits'] == meta_60['projectionViewBits'], 'Cut did not return to matching pose'
 
-        # Check all frames finite, matched-pose RMS (frame 20 vs settled frame 60), and held shimmer (56..60)
+        # Build settled-pose specimen masks up front so held-frame firefly checks and Mitsuba oracle share them.
+        specimen_masks: dict[str, np.ndarray] = {}
+        pv_bits = meta_60.get('projectionViewBits')
+        if pv_bits:
+            id_buf, node_names = _load_or_rasterize_node_ids(
+                cache_root=cache_root,
+                playground_id=PLAYGROUND_ID,
+                view_id='camera_orbit_cut',
+                env_id='soft_sky',
+                gltf_path=Path(m['gltf']),
+                pv_bits=pv_bits,
+                width=640,
+                height=360,
+                skip_nodes=set(),
+            )
+            for nid, nname in enumerate(node_names):
+                raw = id_buf == nid
+                if int(np.count_nonzero(raw)) >= 64:
+                    eroded = erode_mask(raw, pixels=2)
+                    if int(np.count_nonzero(eroded)) >= 64:
+                        specimen_masks[nname] = eroded
+        interior_mask = np.zeros((360, 640), dtype=bool)
+        for smask in specimen_masks.values():
+            interior_mask |= smask
+        if not np.any(interior_mask):
+            interior_mask = None
+
+        # Check all frames finite, matched-pose RMS (frame 20 vs settled frame 60), and held shimmer + fireflies (56..60)
         finite_ok = all(lin is not None and bool(np.all(np.isfinite(lin))) for _, lin, _ in loaded.values())
         luma_20 = loaded[20][0].astype(np.float32) @ LUMA_WEIGHTS
         luma_60 = loaded[60][0].astype(np.float32) @ LUMA_WEIGHTS
@@ -266,6 +294,7 @@ def run_verify(
         held_srgb = [loaded[f][0] for f in (56, 57, 58, 59, 60)]
         held_lin = [loaded[f][1] for f in (56, 57, 58, 59, 60)]
         stab = evaluate_temporal_stability(held_srgb, held_lin)
+        held_interior = evaluate_temporal_stability(held_srgb, held_lin, roi_mask=interior_mask)
 
         failed = []
         if not finite_ok:
@@ -274,6 +303,10 @@ def run_verify(
             failed.append(f'matched_pose_rms={matched_rms:.2f}>6.0')
         if stab['max_step_mad_8bit'] > 2.5:
             failed.append(f'held_shimmer_mad={stab["max_step_mad_8bit"]:.2f}>2.5')
+        if held_interior['max_step_max_8bit'] > 12.0:
+            failed.append(f'held_firefly_max={held_interior["max_step_max_8bit"]:.1f}>12.0')
+        if held_interior['max_jitter_max_8bit'] > 8.0:
+            failed.append(f'held_jitter_max={held_interior["max_jitter_max_8bit"]:.1f}>8.0')
         checks.append({
             'name': 'camera_orbit_cut_stability',
             'view': 'camera_orbit_cut',
@@ -281,64 +314,75 @@ def run_verify(
             'oracle': 'temporal',
             'passed': len(failed) == 0,
             'failed_checks': failed,
-            'summary': f'matched_rms={matched_rms:.2f}/255, held_mad={stab["max_step_mad_8bit"]:.2f}/255',
+            'summary': (
+                f'matched_rms={matched_rms:.2f}/255, held_mad={stab["max_step_mad_8bit"]:.2f}/255, '
+                f'held_max={held_interior["max_step_max_8bit"]:.1f}/255, '
+                f'held_d2_max={held_interior["max_jitter_max_8bit"]:.1f}/255'
+            ),
+            'anomaly_pixels': 0,
+        })
+
+        # Motion-compensated temporal stability during active camera orbit (frames 24..34)
+        prims, _, _ = load_gltf_primitives(Path(m['gltf']))
+        orbit_srgb = [loaded[f][0] for f in orbit_frames]
+        orbit_pvs = [loaded[f][2]['projectionViewBits'] for f in orbit_frames]
+        motion = evaluate_reprojected_motion_stability(orbit_srgb, orbit_pvs, prims, erode_px=2)
+        motion_failed = []
+        if not finite_ok:
+            motion_failed.append('non_finite_pixels')
+        if motion['valid_pixels_min'] < 1000:
+            motion_failed.append(f'insufficient_reprojected_pixels={motion["valid_pixels_min"]}<1000')
+        if motion['max_mc_jitter_mad_8bit'] > 1.2:
+            motion_failed.append(f'mc_jitter_mad={motion["max_mc_jitter_mad_8bit"]:.2f}>1.2')
+        if motion['max_mc_jitter_p99_8bit'] > 4.5:
+            motion_failed.append(f'mc_jitter_p99={motion["max_mc_jitter_p99_8bit"]:.2f}>4.5')
+        checks.append({
+            'name': 'camera_orbit_motion_stability',
+            'view': 'camera_orbit_cut',
+            'env': 'soft_sky',
+            'oracle': 'temporal',
+            'passed': len(motion_failed) == 0,
+            'failed_checks': motion_failed,
+            'summary': (
+                f'mc_d1_mad={motion["max_mc_step_mad_8bit"]:.2f}/255, '
+                f'mc_d2_mad={motion["max_mc_jitter_mad_8bit"]:.2f}/255, '
+                f'mc_d2_p99={motion["max_mc_jitter_p99_8bit"]:.2f}/255 '
+                f'(min_px={motion["valid_pixels_min"]})'
+            ),
             'anomaly_pixels': 0,
         })
         provs['camera_orbit_cut'] = build_provenance(exe, setup_path, [cmd], meta_60)
 
-        # Tier-A Mitsuba 3 CUDA physical ground-truth check on settled post-cut frame 60 (exact base pose)
-        if oracle_mode in ('both', 'tier-a'):
-            setup = read_json(setup_path)
-            ref_srgb, ref_lin, _ = get_or_build_reference(
-                cache_root=cache_root,
-                playground_id=PLAYGROUND_ID,
-                view_id='camera_orbit_cut',
-                env_id='soft_sky',
-                tier='mitsuba',
-                gltf_path=Path(m['gltf']),
-                setup=setup,
-                width=640,
-                height=360,
-                spp=256,
-                force=rebuild_reference,
-                exe=exe,
-            )
-            specimen_masks: dict[str, np.ndarray] = {}
-            pv_bits = meta_60.get('projectionViewBits')
-            if pv_bits:
-                id_buf, node_names = _load_or_rasterize_node_ids(
-                    cache_root=cache_root,
-                    playground_id=PLAYGROUND_ID,
-                    view_id='camera_orbit_cut',
-                    env_id='soft_sky',
-                    gltf_path=Path(m['gltf']),
-                    pv_bits=pv_bits,
-                    width=640,
-                    height=360,
-                    skip_nodes=set(),
-                )
-                for nid, nname in enumerate(node_names):
-                    raw = id_buf == nid
-                    if int(np.count_nonzero(raw)) >= 64:
-                        eroded = erode_mask(raw, pixels=2)
-                        if int(np.count_nonzero(eroded)) >= 64:
-                            specimen_masks[nname] = eroded
-            checks.extend(evaluate_capture_against_oracle(
-                playground_id=PLAYGROUND_ID,
-                view_id='camera_orbit_cut',
-                env_id='soft_sky',
-                oracle='mitsuba',
-                cur_srgb=loaded[60][0],
-                cur_linear=loaded[60][1],
-                ref_srgb=ref_srgb,
-                ref_linear=ref_lin,
-                run_dir=run_dir,
-                default_thresholds=MITSUBA_REF_THRESHOLDS,
-                evaluate_whole_frame=True,
-                specimen_masks=specimen_masks,
-                allowed_specimens=PG06_SETTLED_SPECIMENS,
-                save_all_sheets=save_all_sheets,
-            ))
+        # Mitsuba 3 CUDA physical ground-truth check on settled post-cut frame 60 (exact base pose)
+        setup = read_json(setup_path)
+        ref_srgb, ref_lin, _ = get_or_build_reference(
+            cache_root=cache_root,
+            playground_id=PLAYGROUND_ID,
+            view_id='camera_orbit_cut',
+            env_id='soft_sky',
+            gltf_path=Path(m['gltf']),
+            setup=setup,
+            width=640,
+            height=360,
+            spp=1024,
+            force=rebuild_reference,
+        )
+        checks.extend(evaluate_capture_against_oracle(
+            playground_id=PLAYGROUND_ID,
+            view_id='camera_orbit_cut',
+            env_id='soft_sky',
+            oracle='mitsuba',
+            cur_srgb=loaded[60][0],
+            cur_linear=loaded[60][1],
+            ref_srgb=ref_srgb,
+            ref_linear=ref_lin,
+            run_dir=run_dir,
+            default_thresholds=MITSUBA_REF_THRESHOLDS,
+            evaluate_whole_frame=True,
+            specimen_masks=specimen_masks,
+            allowed_specimens=PG06_SETTLED_SPECIMENS,
+            save_all_sheets=save_all_sheets,
+        ))
 
     # 2. Light move & toggle + 3. Sliding blocker
     replay_cases = [
@@ -394,6 +438,11 @@ def run_verify(
             'anomaly_pixels': 0,
         })
         provs[rname] = build_provenance(exe, setup_path, [cmd], last_meta)
+
+    for view in POSES:
+        if not view_filter or view_filter in view or view in view_filter:
+            wall_checks, provs[view] = run_wall_flicker(view, pg_out / view, scene_cache, exe)
+            checks.extend(wall_checks)
 
     return {
         'id': PLAYGROUND_ID,

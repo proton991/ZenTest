@@ -16,9 +16,8 @@ from common import (
     run_zenapp,
     write_json,
 )
-from masks import erode_mask, rasterize_node_ids
+from masks import dilate_mask, erode_mask, rasterize_node_ids
 from metrics import (
-    ENGINE_REF_THRESHOLDS,
     MITSUBA_REF_THRESHOLDS,
     MetricThresholds,
     compute_flip_maps,
@@ -38,20 +37,13 @@ class ViewSpec:
     width: int = 960
     height: int = 540
     frames: int = 48
-    oracle: str = 'golden'              # Tier-B regression oracle ('golden' or 'engine')
-    oracle_spp: int = 32
-    tier_a_mitsuba: bool = True         # Tier-A independent physical oracle (Mitsuba 3 CUDA)
-    tier_a_spp: int = 256
+    mitsuba_spp: int = 1024
     specimens: list[str] | None = None  # None = evaluate full-frame + all visible non-skipped nodes
-    tier_a_specimens: list[str] | None = None
-    tier_a_exclude_specimens: set[str] = field(default_factory=set)
+    exclude_specimens: set[str] = field(default_factory=set)
     skip_nodes: set[str] = field(default_factory=set)
     thresholds: MetricThresholds | None = None
     specimen_thresholds: dict[str, MetricThresholds] = field(default_factory=dict)
-    tier_a_thresholds: MetricThresholds | None = None
-    tier_a_specimen_thresholds: dict[str, MetricThresholds] = field(default_factory=dict)
     evaluate_whole_frame: bool = True
-    tier_a_evaluate_whole_frame: bool = True
     extra_zenapp_args: list[str] = field(default_factory=list)
 
 
@@ -98,49 +90,28 @@ def build_views_references(
     views: list[ViewSpec],
     *,
     cache_root: Path = DEFAULT_REFERENCE_CACHE,
-    exe: Path = DEFAULT_ZENAPP,
     force: bool = False,
-    mitsuba_spp: int = 256,
-    oracle_mode: str = 'both',
+    mitsuba_spp: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Build or refresh cached Tier-A (Mitsuba 3 CUDA) and/or Tier-B references for a list of views."""
+    """Build or refresh cached Mitsuba 3 CUDA ground-truth references for a list of views."""
     built: list[dict[str, Any]] = []
     for v in views:
         setup = read_json(v.setup_path)
-        if oracle_mode in ('both', 'tier-a') and v.tier_a_mitsuba:
-            spp = int(mitsuba_spp) if mitsuba_spp else int(v.tier_a_spp)
-            _, _, mi_meta = get_or_build_reference(
-                cache_root=cache_root,
-                playground_id=playground_id,
-                view_id=v.view_id,
-                env_id=v.env_id,
-                tier='mitsuba',
-                gltf_path=v.gltf_path,
-                setup=setup,
-                width=v.width,
-                height=v.height,
-                spp=spp,
-                force=force,
-                skip_nodes=v.skip_nodes,
-                exe=exe,
-            )
-            built.append({'view': v.view_id, 'env': v.env_id, 'oracle': 'mitsuba', 'spp': spp, 'meta': mi_meta})
-        if oracle_mode in ('both', 'tier-b') and v.oracle:
-            _, _, b_meta = get_or_build_reference(
-                cache_root=cache_root,
-                playground_id=playground_id,
-                view_id=v.view_id,
-                env_id=v.env_id,
-                tier=v.oracle,
-                gltf_path=v.gltf_path,
-                setup=setup,
-                width=v.width,
-                height=v.height,
-                spp=v.oracle_spp,
-                force=force,
-                exe=exe,
-            )
-            built.append({'view': v.view_id, 'env': v.env_id, 'oracle': v.oracle, 'spp': v.oracle_spp, 'meta': b_meta})
+        spp = int(mitsuba_spp) if mitsuba_spp else int(v.mitsuba_spp)
+        _, _, mi_meta = get_or_build_reference(
+            cache_root=cache_root,
+            playground_id=playground_id,
+            view_id=v.view_id,
+            env_id=v.env_id,
+            gltf_path=v.gltf_path,
+            setup=setup,
+            width=v.width,
+            height=v.height,
+            spp=spp,
+            force=force,
+            skip_nodes=v.skip_nodes,
+        )
+        built.append({'view': v.view_id, 'env': v.env_id, 'oracle': 'mitsuba', 'spp': spp, 'meta': mi_meta})
     return built
 
 
@@ -210,9 +181,10 @@ def evaluate_capture_against_oracle(
     specimen_masks: dict[str, np.ndarray] | None = None,
     allowed_specimens: set[str] | None = None,
     exclude_specimens: set[str] | None = None,
+    whole_frame_exclude_mask: np.ndarray | None = None,
     save_all_sheets: bool = False,
 ) -> list[dict[str, Any]]:
-    """Compare one ZenApp capture against one oracle (Tier-A Mitsuba or Tier-B golden) across whole frame + specimens."""
+    """Compare one ZenApp capture against a ground-truth reference across whole frame + specimens."""
     height, width = cur_srgb.shape[:2]
     flip_map, flip_magma = compute_flip_maps(ref_srgb, cur_srgb)
     anomaly_map = detect_chromatic_and_black_anomalies(ref_srgb, cur_srgb)
@@ -226,6 +198,8 @@ def evaluate_capture_against_oracle(
         full_mask[-2:, :] = False
         full_mask[:, :2] = False
         full_mask[:, -2:] = False
+        if whole_frame_exclude_mask is not None and np.any(whole_frame_exclude_mask):
+            full_mask &= ~whole_frame_exclude_mask
         whole_res = evaluate_region(
             name='__whole_frame__',
             ref_srgb_u8=ref_srgb,
@@ -296,22 +270,17 @@ def evaluate_view(
     exe: Path = DEFAULT_ZENAPP,
     rebuild_reference: bool = False,
     save_all_sheets: bool = False,
-    oracle_mode: str = 'both',
     mitsuba_spp: int | None = None,
     primitives_cache: dict[Path, list[dict[str, Any]]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run one view through ZenApp once, compare against Tier-A (Mitsuba) and/or Tier-B references."""
+    """Run one view through ZenApp and compare against its Mitsuba 3 CUDA ground-truth reference."""
     setup = read_json(view.setup_path)
     view_dir = run_dir / playground_id / f'{view.view_id}__{view.env_id}'
     cur_srgb, cur_linear, cap_meta, cmd = capture_view_zenapp(view, view_dir, exe=exe)
 
-    # Build eroded specimen masks once per view and share across Tier-A and Tier-B oracles.
     specimen_masks: dict[str, np.ndarray] = {}
-    want_specimens = (
-        view.specimens is None
-        or len(view.specimens) > 0
-        or (view.tier_a_specimens is not None and len(view.tier_a_specimens) > 0)
-    )
+    whole_frame_exclude_mask: np.ndarray | None = None
+    want_specimens = view.specimens is None or len(view.specimens) > 0 or len(view.exclude_specimens) > 0
     pv_bits = cap_meta.get('projectionViewBits')
     if want_specimens and pv_bits:
         id_buf, node_names = _load_or_rasterize_node_ids(
@@ -326,91 +295,64 @@ def evaluate_view(
             skip_nodes=view.skip_nodes,
             primitives_cache=primitives_cache,
         )
+        excl_union = np.zeros((view.height, view.width), dtype=bool)
         for nid, nname in enumerate(node_names):
             raw = id_buf == nid
+            if nname in view.exclude_specimens and np.any(raw):
+                excl_union |= raw
             if int(np.count_nonzero(raw)) < 64:
                 continue
             eroded = erode_mask(raw, pixels=2)
             if int(np.count_nonzero(eroded)) >= 64:
                 specimen_masks[nname] = eroded
+        if np.any(excl_union):
+            whole_frame_exclude_mask = dilate_mask(excl_union, pixels=2)
 
-    checks: list[dict[str, Any]] = []
+    specimen_means: dict[str, list[float]] = {}
+    if cur_linear is not None and specimen_masks:
+        for sp_name, sp_mask in sorted(specimen_masks.items()):
+            vals = cur_linear[sp_mask]
+            finite = np.all(np.isfinite(vals), axis=-1)
+            if np.any(finite):
+                specimen_means[sp_name] = [float(x) for x in vals[finite].mean(axis=0, dtype=np.float64)]
 
-    if oracle_mode in ('both', 'tier-a') and view.tier_a_mitsuba:
-        spp = int(mitsuba_spp) if mitsuba_spp else int(view.tier_a_spp)
-        ref_srgb, ref_linear, _ = get_or_build_reference(
-            cache_root=cache_root,
-            playground_id=playground_id,
-            view_id=view.view_id,
-            env_id=view.env_id,
-            tier='mitsuba',
-            gltf_path=view.gltf_path,
-            setup=setup,
-            width=view.width,
-            height=view.height,
-            spp=spp,
-            force=rebuild_reference,
-            skip_nodes=view.skip_nodes,
-            exe=exe,
-        )
-        allowed_a = (
-            set(view.tier_a_specimens)
-            if view.tier_a_specimens is not None
-            else (set(view.specimens) if view.specimens is not None else None)
-        )
-        checks.extend(evaluate_capture_against_oracle(
-            playground_id=playground_id,
-            view_id=view.view_id,
-            env_id=view.env_id,
-            oracle='mitsuba',
-            cur_srgb=cur_srgb,
-            cur_linear=cur_linear,
-            ref_srgb=ref_srgb,
-            ref_linear=ref_linear,
-            run_dir=run_dir,
-            default_thresholds=view.tier_a_thresholds or MITSUBA_REF_THRESHOLDS,
-            specimen_thresholds=view.tier_a_specimen_thresholds,
-            evaluate_whole_frame=view.tier_a_evaluate_whole_frame,
-            specimen_masks=specimen_masks,
-            allowed_specimens=allowed_a,
-            exclude_specimens=view.tier_a_exclude_specimens,
-            save_all_sheets=save_all_sheets,
-        ))
-
-    if oracle_mode in ('both', 'tier-b') and view.oracle:
-        ref_srgb, ref_linear, _ = get_or_build_reference(
-            cache_root=cache_root,
-            playground_id=playground_id,
-            view_id=view.view_id,
-            env_id=view.env_id,
-            tier=view.oracle,
-            gltf_path=view.gltf_path,
-            setup=setup,
-            width=view.width,
-            height=view.height,
-            spp=view.oracle_spp,
-            force=rebuild_reference,
-            exe=exe,
-        )
-        allowed_b = set(view.specimens) if view.specimens is not None else None
-        checks.extend(evaluate_capture_against_oracle(
-            playground_id=playground_id,
-            view_id=view.view_id,
-            env_id=view.env_id,
-            oracle=view.oracle,
-            cur_srgb=cur_srgb,
-            cur_linear=cur_linear,
-            ref_srgb=ref_srgb,
-            ref_linear=ref_linear,
-            run_dir=run_dir,
-            default_thresholds=view.thresholds or ENGINE_REF_THRESHOLDS,
-            specimen_thresholds=view.specimen_thresholds,
-            evaluate_whole_frame=view.evaluate_whole_frame,
-            specimen_masks=specimen_masks,
-            allowed_specimens=allowed_b,
-            save_all_sheets=save_all_sheets,
-        ))
+    spp = int(mitsuba_spp) if mitsuba_spp else int(view.mitsuba_spp)
+    ref_srgb, ref_linear, _ = get_or_build_reference(
+        cache_root=cache_root,
+        playground_id=playground_id,
+        view_id=view.view_id,
+        env_id=view.env_id,
+        gltf_path=view.gltf_path,
+        setup=setup,
+        width=view.width,
+        height=view.height,
+        spp=spp,
+        force=rebuild_reference,
+        skip_nodes=view.skip_nodes,
+    )
+    allowed = set(view.specimens) if view.specimens is not None else None
+    checks = evaluate_capture_against_oracle(
+        playground_id=playground_id,
+        view_id=view.view_id,
+        env_id=view.env_id,
+        oracle='mitsuba',
+        cur_srgb=cur_srgb,
+        cur_linear=cur_linear,
+        ref_srgb=ref_srgb,
+        ref_linear=ref_linear,
+        run_dir=run_dir,
+        default_thresholds=view.thresholds or MITSUBA_REF_THRESHOLDS,
+        specimen_thresholds=view.specimen_thresholds,
+        evaluate_whole_frame=view.evaluate_whole_frame,
+        specimen_masks=specimen_masks,
+        allowed_specimens=allowed,
+        exclude_specimens=view.exclude_specimens,
+        whole_frame_exclude_mask=whole_frame_exclude_mask,
+        save_all_sheets=save_all_sheets,
+    )
 
     prov = build_provenance(exe, view.setup_path, [cmd], cap_meta)
+    if specimen_means:
+        prov['specimen_mean_linear_rgb'] = specimen_means
     write_json(view_dir / 'provenance.json', prov)
     return checks, prov

@@ -19,17 +19,115 @@ from common import (  # noqa: E402
     srgb_to_linear,
     write_half_float_cube,
 )
-from masks import build_specimen_masks, erode_mask  # noqa: E402
+from masks import build_specimen_masks, dilate_mask, erode_mask  # noqa: E402
 from metrics import (  # noqa: E402
-    ENGINE_REF_THRESHOLDS,
+    MITSUBA_REF_THRESHOLDS,
     compute_flip_maps,
     compute_masked_ssim,
     compute_ue5_local_global_error,
     detect_chromatic_and_black_anomalies,
     evaluate_region,
+    evaluate_reprojected_motion_stability,
     evaluate_temporal_stability,
 )
+from reference import _generate_smooth_tangents  # noqa: E402
 from report import save_contact_sheet, write_visual_reports  # noqa: E402
+
+
+class MitsubaMaterialExportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        try:
+            import mitsuba as mi
+        except ImportError as error:
+            raise unittest.SkipTest('Mitsuba is unavailable') from error
+        mi.set_variant('llvm_ad_rgb')
+        from mitsuba_gltf import register_gltf_plugins
+        register_gltf_plugins()
+        cls.mi = mi
+
+    def test_spotlight_penumbra_and_distance(self) -> None:
+        mi = self.mi
+        emitter = mi.load_dict({
+            'type': 'gltf_spot', 'axis': mi.ScalarVector3f(0, 0, 1), 'inner': 18.0, 'outer': 34.0,
+            'point': {'type': 'point', 'intensity': 1.0},
+        })
+        for angle, expected in [(0, 1.0), (30, 0.091889), (40, 0.0)]:
+            rad = np.deg2rad(angle)
+            it = mi.Interaction3f()
+            it.p = mi.Point3f(float(2 * np.sin(rad)), 0, float(2 * np.cos(rad)))
+            ds, value = emitter.sample_direction(it, [0.5, 0.5], True)
+            self.assertAlmostEqual(float(value[0][0]), expected / 4.0, places=5)
+            self.assertAlmostEqual(float(emitter.eval_direction(it, ds, True)[0][0]), expected / 4.0, places=5)
+
+    def test_occlusion_attenuates_environment_and_preserves_direct_light(self) -> None:
+        mi = self.mi
+
+        def render(occlusion: float, emitter: dict) -> np.ndarray:
+            surface = mi.load_dict({'type': 'rectangle', 'bsdf': {'type': 'diffuse', 'reflectance': 0.5}})
+            surface.add_texture_attribute('gltf_occlusion', mi.load_dict({'type': 'uniform', 'value': occlusion}))
+            scene = mi.load_dict({
+                'type': 'scene', 'integrator': {'type': 'gltf_volpath', 'max_depth': 3},
+                'surface': surface, 'light': emitter,
+                'sensor': {'type': 'perspective', 'fov': 20,
+                           'to_world': mi.ScalarTransform4f().look_at([0, 0, 2], [0, 0, 0], [0, 1, 0]),
+                           'film': {'type': 'hdrfilm', 'width': 4, 'height': 4}},
+            })
+            return np.asarray(mi.render(scene, spp=32, seed=1))
+
+        sky = {'type': 'constant', 'radiance': 1.0}
+        sun = {'type': 'directional', 'direction': [0, 0, -1], 'irradiance': 1.0}
+        for emitter, expected in ((sky, 0.25), (sun, 1.0)):
+            unoccluded = render(1.0, emitter)
+            self.assertGreater(float(unoccluded.mean()), 0.1)
+            np.testing.assert_allclose(render(0.25, emitter), expected * unoccluded, rtol=1e-5)
+
+    def test_thin_glass_transmits_only_the_authored_red_weight(self) -> None:
+        import drjit as dr
+        from common import MATERIAL_PLAYGROUND_DIR
+        from reference import _mitsuba_bsdf, load_gltf_primitives
+
+        mi = self.mi
+        primitives, _, _ = load_gltf_primitives(MATERIAL_PLAYGROUND_DIR / 'material_playground.gltf')
+        material = dict(next(p['material'] for p in primitives if p['node_name'] == 'pane_opaque_alpha_trans'))
+        si = dr.zeros(mi.SurfaceInteraction3f)
+        si.sh_frame = mi.Frame3f(mi.Vector3f(0, 0, 1))
+        si.wi = mi.Vector3f(0, 0, 1)
+        si.uv = mi.Point2f(0.5, 0.5)
+        material['transmission'] = 0.5
+        for red in (0.0, 0.5, 1.0):
+            material['trans_image'] = np.full((2, 2, 3), (red, 1.0, 1.0), dtype=np.float32)
+            bsdf = mi.load_dict(_mitsuba_bsdf(mi, material))
+            # An incoherent thin sheet transmits (1 - F)/(1 + F) at normal incidence.
+            expected = 0.5 * red * (1.0 - 0.04) / (1.0 + 0.04)
+            self.assertAlmostEqual(float(bsdf.eval_null_transmission(si, True)[0][0]), expected, places=5)
+
+    def test_clearcoat_uses_red_strength_and_green_roughness(self) -> None:
+        from common import MATERIAL_PLAYGROUND_DIR
+        from reference import _mitsuba_bsdf, load_gltf_primitives
+
+        mi = self.mi
+        primitives, _, _ = load_gltf_primitives(MATERIAL_PLAYGROUND_DIR / 'material_playground.gltf')
+        material = dict(next(p['material'] for p in primitives if p['node_name'] == 'sphere_clearcoat'))
+        material.update(clearcoat=1.0, clearcoat_roughness=1.0, coat_normal_image=None)
+        import drjit as dr
+        si = dr.zeros(mi.SurfaceInteraction3f)
+        si.sh_frame = mi.Frame3f(mi.Vector3f(0, 0, 1))
+        si.wi = mi.Vector3f(0, 0, 1)
+        si.uv = mi.Point2f(0.5, 0.5)
+        ctx = mi.BSDFContext()
+
+        def normal_response(red: float, green: float) -> float:
+            texel = np.full((2, 2, 3), (red, green, 1.0), dtype=np.float32)
+            material.update(coat_image=texel, coat_rough_image=texel)
+            bsdf = mi.load_dict(_mitsuba_bsdf(mi, material))
+            return float(bsdf.eval(ctx, si, mi.Vector3f(0, 0, 1), True)[0][0])
+
+        base = normal_response(0.0, 0.5)
+        for roughness in (0.25, 0.5):
+            # At normal incidence a unit-Fresnel GGX layer reflects D(1)/4.
+            expected = 0.96 * base + 0.04 / (4 * np.pi * roughness ** 4)
+            self.assertAlmostEqual(normal_response(1.0, roughness), expected, places=4)
 
 
 class RunnerSelfTests(unittest.TestCase):
@@ -75,7 +173,7 @@ class RunnerSelfTests(unittest.TestCase):
             mask=mask,
             flip_map=flip_map,
             anomaly_map=anom,
-            thresholds=ENGINE_REF_THRESHOLDS,
+            thresholds=MITSUBA_REF_THRESHOLDS,
         )
         self.assertFalse(res['passed'])
         self.assertEqual(res['anomaly_pixels'], 80)
@@ -98,7 +196,7 @@ class RunnerSelfTests(unittest.TestCase):
             anomaly_map=anom,
             ref_linear=lin,
             cur_linear=lin,
-            thresholds=ENGINE_REF_THRESHOLDS,
+            thresholds=MITSUBA_REF_THRESHOLDS,
         )
         self.assertTrue(res['passed'])
         self.assertAlmostEqual(res['flip_mean'], 0.0, places=4)
@@ -123,7 +221,7 @@ class RunnerSelfTests(unittest.TestCase):
             anomaly_map=anom,
             ref_linear=ref_lin,
             cur_linear=cur_lin,
-            thresholds=ENGINE_REF_THRESHOLDS,
+            thresholds=MITSUBA_REF_THRESHOLDS,
         )
         self.assertFalse(res['passed'])
         self.assertEqual(res['non_finite_pixels'], 1)
@@ -154,6 +252,18 @@ class RunnerSelfTests(unittest.TestCase):
         # Eroded front_quad shrinks by 2px on each side (30x30 -> 26x26 = 676 px)
         self.assertGreater(int(np.count_nonzero(masks['front_quad'])), 500)
         self.assertLess(int(np.count_nonzero(masks['front_quad'])), 900)
+        # Dilated mask expands cleanly beyond the eroded interior
+        dilated = dilate_mask(masks['front_quad'], pixels=2)
+        self.assertGreater(int(np.count_nonzero(dilated)), int(np.count_nonzero(masks['front_quad'])))
+
+    def test_smooth_tangent_handedness_matches_gltf_downward_v(self) -> None:
+        pos = np.array([[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], dtype=np.float64)
+        nrm = np.tile([0.0, 0.0, 1.0], (4, 1))
+        uv = np.array([[0, 1], [1, 1], [1, 0], [0, 0]], dtype=np.float64)
+        faces = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.uint32)
+        tangents, bitangents = _generate_smooth_tangents(pos, nrm, uv, faces)
+        np.testing.assert_allclose(tangents[0], [1.0, 0.0, 0.0], atol=1e-5)
+        np.testing.assert_allclose(bitangents[0], [0.0, -1.0, 0.0], atol=1e-5)
 
     def test_temporal_and_report_outputs(self) -> None:
         frames_srgb = [np.full((32, 32, 3), 100, dtype=np.uint8) for _ in range(10)]
@@ -161,6 +271,8 @@ class RunnerSelfTests(unittest.TestCase):
         t_res = evaluate_temporal_stability(frames_srgb, frames_lin, change_index=3)
         self.assertTrue(t_res['finite'])
         self.assertEqual(t_res['settle_frames_after_change'], 0)
+        self.assertAlmostEqual(t_res['max_step_max_8bit'], 0.0, places=4)
+        self.assertAlmostEqual(t_res['max_jitter_max_8bit'], 0.0, places=4)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             sheet = save_contact_sheet(
@@ -175,6 +287,52 @@ class RunnerSelfTests(unittest.TestCase):
             jpath, hpath = write_visual_reports(out, {'tier': 'visual', 'passed': True, 'elapsed_seconds': 1.2, 'playgrounds': []})
             self.assertTrue(jpath.is_file())
             self.assertTrue(hpath.is_file())
+
+    def test_temporal_firefly_and_reprojected_motion_stability(self) -> None:
+        # Localized 1-px static firefly barely moves step MAD/p99, but spikes step_max and jitter_max.
+        static_frames = [np.full((32, 32, 3), 100, dtype=np.uint8) for _ in range(5)]
+        static_frames[2][16, 16] = [140, 140, 140]
+        firefly = evaluate_temporal_stability(static_frames)
+        self.assertLess(firefly['max_step_mad_8bit'], 0.1)
+        self.assertAlmostEqual(firefly['max_step_p99_8bit'], 0.0, places=4)
+        self.assertAlmostEqual(firefly['max_step_max_8bit'], 40.0, places=3)
+        self.assertAlmostEqual(firefly['max_jitter_max_8bit'], 40.0, places=3)
+
+        # World-space quad translating across screen via camera projection matrices:
+        # smooth surface gradient must have near-zero motion-compensated jitter, while alternating boil spikes it.
+        h, w = 64, 64
+        prims = [{
+            'node_name': 'quad',
+            'positions': np.array([[-0.6, -0.6, 0.5], [0.6, -0.6, 0.5], [0.6, 0.6, 0.5], [-0.6, 0.6, 0.5]], dtype=np.float64),
+            'faces': np.array([[0, 1, 2], [0, 2, 3]], dtype=np.uint32),
+        }]
+        shifts = [-0.12, -0.06, 0.0, 0.06, 0.12]
+        pv_bits_list: list[list[int]] = []
+        smooth_frames: list[np.ndarray] = []
+        boil_frames: list[np.ndarray] = []
+        yy, xx = np.mgrid[0:h, 0:w]
+        ndc_x = ((xx.astype(np.float64) + 0.5) / w) * 2.0 - 1.0
+        for idx, tx in enumerate(shifts):
+            pv = np.eye(4, dtype=np.float32)
+            pv[0, 3] = np.float32(tx)
+            pv_bits_list.append(pv.T.view(np.uint32).ravel().tolist())
+            world_x = ndc_x - tx
+            # Smooth linear world-space shading + mild temporal drift (+2/frame) that 2nd-diff cancels
+            val = np.clip(120.0 + 40.0 * world_x + 2.0 * idx, 0.0, 255.0).astype(np.uint8)
+            frame = np.stack([val, val, val], axis=-1)
+            smooth_frames.append(frame)
+            boil = frame.copy()
+            delta = 18 if (idx % 2 == 0) else -18
+            boil = np.clip(boil.astype(np.int16) + delta, 0, 255).astype(np.uint8)
+            boil_frames.append(boil)
+
+        smooth_res = evaluate_reprojected_motion_stability(smooth_frames, pv_bits_list, prims, only_nodes={'quad'}, erode_px=2)
+        boil_res = evaluate_reprojected_motion_stability(boil_frames, pv_bits_list, prims, only_nodes={'quad'}, erode_px=2)
+        self.assertGreater(smooth_res['valid_pixels_min'], 400)
+        self.assertLess(smooth_res['max_mc_jitter_mad_8bit'], 0.6)
+        self.assertLess(smooth_res['max_mc_jitter_p99_8bit'], 1.5)
+        self.assertGreater(boil_res['max_mc_jitter_mad_8bit'], 30.0)
+        self.assertGreater(boil_res['max_mc_jitter_p99_8bit'], 30.0)
 
     def test_perf_log_parser_ignores_oneshot_environment_preprocess(self) -> None:
         from perf import parse_rdg_profile_log

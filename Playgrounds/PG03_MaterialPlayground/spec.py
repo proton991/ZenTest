@@ -11,22 +11,33 @@ for every individual specimen node.
 from __future__ import annotations
 
 import copy
+import math
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from common import (
     DEFAULT_SCENE_CACHE,
     DEFAULT_ZENAPP,
     KLOOFENDAL_HDR,
     MATERIAL_PLAYGROUND_DIR,
-    ZEN_ENGINE_ROOT,
+    build_provenance,
     cook_gltf,
+    load_capture_pair,
     read_json,
+    run_zenapp,
     write_json,
 )
-from metrics import ENGINE_REF_THRESHOLDS, MITSUBA_REF_THRESHOLDS, MetricThresholds
+from masks import build_specimen_masks
+from metrics import (
+    MITSUBA_REF_THRESHOLDS,
+    evaluate_reprojected_motion_stability,
+    evaluate_temporal_stability,
+)
 from playground_base import ViewSpec, build_views_references, evaluate_view
 from Playgrounds.generators.gltf_util import to_normalized
+from reference import load_gltf_primitives
 
 PLAYGROUND_ID = 'PG03_MaterialPlayground'
 DESCRIPTION = '42-material glTF PBR + KHR_materials_* per-specimen showcase x dual environments (studio + HDR sun)'
@@ -120,59 +131,56 @@ CAMERA_GROUPS: list[dict[str, Any]] = [
     },
 ]
 
-# Calibrated thresholds for screen-probes vs converged full-res pixel-gather oracle:
-# screen-probes at spacing=16 uses stochastic probe interpolation on diffuse/rough surfaces and
-# mirror/glossy reflections, while localized artifacts (e.g. khr_anisotropy blue/black sun hole)
-# trigger anomaly_pixels >> 5 and flip_p99 >> 0.25 immediately.
-PG03_SPECIMEN_THRESHOLDS = MetricThresholds(
-    max_flip_mean=0.055,
-    max_flip_p99=0.18,
-    max_energy_rel_err=0.08,
-    min_ssim=0.94,
-    max_local_block_err=0.14,
-    max_global_err=0.03,
-    ue5_channel_tol_8bit=14.0,
-    max_anomaly_fraction=0.001,
-    max_anomaly_pixels=5,
-    max_srgb_rmse=8.0,
-    max_p995_8bit=30.0,
-)
-
-PG03_SPECULAR_REFRACTIVE_THRESHOLDS = MetricThresholds(
-    max_flip_mean=0.075,
-    max_flip_p99=0.24,
-    max_energy_rel_err=0.10,
-    min_ssim=0.91,
-    max_local_block_err=0.22,
-    max_global_err=0.05,
-    ue5_channel_tol_8bit=18.0,
-    max_anomaly_fraction=0.001,
-    max_anomaly_pixels=5,
-    max_srgb_rmse=12.0,
-    max_p995_8bit=40.0,
-)
-
-SPECULAR_REFRACTIVE_NODES = {
-    'sphere_metal_polished',
-    'sphere_dispersion',
-    'sphere_high_ior_2',
-    'sphere_ior_1_5',
-    'nested_shell_outer',
-    'nested_shell_inner',
-    'pane_thin_clear',
-    'pane_thin_tinted',
-    'pane_thin_rough',
-    'slab_closed_clear',
-    'slab_closed_beer',
-    'slab_non_unit_scale',
-    'card_blend_50',
-    'card_blend_35_freestanding',
-    'card_alpha_mask',
-}
-
 
 def scene_dir(scene_cache: Path = DEFAULT_SCENE_CACHE) -> Path:
     return Path(scene_cache) / PLAYGROUND_ID
+
+
+def _yaw_rotate(vec: np.ndarray, degrees: float) -> np.ndarray:
+    rad = math.radians(degrees)
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([c * vec[0] + s * vec[2], vec[1], -s * vec[0] + c * vec[2]], dtype=np.float64)
+
+
+def _write_temporal_setup(
+    base_setup: dict[str, Any],
+    env_path: Path,
+    eye: list[float],
+    target: list[float],
+    out_path: Path,
+    *,
+    width: int = 640,
+    height: int = 360,
+    fov: float = 50.0,
+    optimal_gi: bool = False,
+) -> None:
+    setup = copy.deepcopy(base_setup)
+    if optimal_gi:
+        setup['rendering']['gi']['optimal'] = True
+    setup['defaultEnvironment'] = str(env_path)
+    setup['rendering']['environment'].update(
+        texturePath=str(env_path),
+        intensity=1.0,
+        rotationDegrees=0.0,
+        lighting=True,
+        skybox=True,
+    )
+    setup['camera'].update(
+        eye=eye,
+        target=target,
+        aspect=float(width) / float(height),
+        verticalFovDegrees=float(fov),
+    )
+    setup['run'].update(
+        windowWidth=width,
+        windowHeight=height,
+        renderWidth=width,
+        renderHeight=height,
+        fullscreen=False,
+        followWindow=False,
+        vsync=False,
+    )
+    write_json(out_path, setup)
 
 
 def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> dict[str, Any]:
@@ -238,19 +246,111 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
                 'specimens': list(grp['specimens']),
             })
 
+    # Temporal stability regression setups (640x360, fast, no Mitsuba reference needed):
+    # 1. Moving-camera orbit around sphere_metal_rough (r=0.45): catches rough-metal parallax boiling/streaking.
+    # 2. Static close-up on sphere_iridescence under compact HDR sun: catches secondary-bounce caustic fireflies.
+    temporal_views: list[dict[str, Any]] = []
+    studio_env = (MATERIAL_PLAYGROUND_DIR / 'playground_env.ktx').resolve()
+    rough_ball_center = np.asarray(to_normalized([-3.0, 0.25, 1.1], norm), dtype=np.float64)
+    orbit_base_eye = np.array([-0.24556154, -0.09033449, 0.0009821653], dtype=np.float64)
+    orbit_offset = orbit_base_eye - rough_ball_center
+    orbit_keys = []
+    for f in range(1, 16):
+        orbit_keys.append({'frame': f, 'eye': orbit_base_eye.tolist(), 'target': rough_ball_center.tolist()})
+    for f in range(16, 46):
+        ang = -15.0 + (f - 16) * (30.0 / 29.0)
+        eye_f = (rough_ball_center + _yaw_rotate(orbit_offset, ang)).tolist()
+        orbit_keys.append({'frame': f, 'eye': eye_f, 'target': rough_ball_center.tolist()})
+    orbit_cam_path = out_dir / 'rough_metal_orbit_cam.json'
+    write_json(orbit_cam_path, {'keys': orbit_keys})
+    orbit_setup_path = out_dir / 'rough_metal_orbit__studio_ktx.zenrender'
+    _write_temporal_setup(base_setup, studio_env, orbit_base_eye.tolist(), rough_ball_center.tolist(), orbit_setup_path)
+    temporal_views.append({
+        'view_id': 'rough_metal_orbit',
+        'env_id': 'studio_ktx',
+        'mode': 'orbit',
+        'setup_path': str(orbit_setup_path),
+        'camera_path': str(orbit_cam_path),
+        'gltf_path': str(gltf_path.resolve()),
+        'specimen': 'sphere_metal_rough',
+        'width': 640,
+        'height': 360,
+        'frames': 45,
+        'capture_frames': list(range(24, 37)),
+    })
+    # Compare the same pane from exactly the same angle on the outward and return passes.
+    pane = np.array(manifest['lantern']['center_world']) + [0.0, 0.0, 0.135]
+    target = np.asarray(to_normalized(pane.tolist(), norm))
+    offset = np.array([0.14, 0.06, 1.0])
+    offset *= 0.7525 * norm['scale'] / np.linalg.norm(offset)
+    keys = []
+    for frame in [1, *range(28, 56)]:
+        yaw = -8 if frame < 28 else 8 - abs(frame - 44)
+        keys.append({'frame': frame, 'eye': (target + _yaw_rotate(offset, yaw)).tolist(), 'target': target.tolist()})
+    pane_path = out_dir / 'lantern_return_cam.json'
+    pane_setup = out_dir / 'lantern_return__studio_ktx.zenrender'
+    write_json(pane_path, {'keys': keys})
+    _write_temporal_setup(base_setup, studio_env, keys[0]['eye'], target.tolist(), pane_setup, fov=48.0)
+    temporal_views.append({
+        'view_id': 'lantern_return', 'env_id': 'studio_ktx', 'mode': 'return',
+        'setup_path': str(pane_setup), 'camera_path': str(pane_path), 'gltf_path': str(gltf_path.resolve()),
+        'specimen': 'lantern_glass_pos_z', 'width': 640, 'height': 360, 'frames': 55, 'capture_frames': [33, 55],
+    })
+    if KLOOFENDAL_HDR.is_file():
+        # Return to the identical view after strafing across the sunlit dielectric and metal spheres.
+        eye = np.array([-0.36608744, -0.044582814, 0.026491553])
+        target = np.array([0.62133217, -0.53270197, 0.26435333])
+        offset = np.array([0.006, 0.0, 0.024])
+        floor_path = out_dir / 'floor_and_mirror_return_cam.json'
+        keys = [
+            {'frame': frame, 'eye': (eye + offset * travel).tolist(), 'target': (target + offset * travel).tolist()}
+            for frame, travel in [(1, 0), (24, 0), (72, 1), (120, 0), (144, 0)]
+        ]
+        write_json(floor_path, {'keys': keys})
+        floor_setup = out_dir / 'floor_and_mirror_return__kloofendal_sun.zenrender'
+        _write_temporal_setup(base_setup, KLOOFENDAL_HDR.resolve(), eye.tolist(), target.tolist(), floor_setup,
+                              width=960, height=540, fov=60.0, optimal_gi=True)
+        temporal_views.append({
+            'view_id': 'floor_and_mirror_return', 'env_id': 'kloofendal_sun', 'mode': 'return',
+            'setup_path': str(floor_setup), 'camera_path': str(floor_path), 'gltf_path': str(gltf_path.resolve()),
+            'specimens': ['neutral_floor', 'sphere_metal_polished'],
+            'width': 960, 'height': 540, 'warmup_frames': 128, 'frames': 144, 'capture_frames': [12, 144],
+        })
+        sun_setup_path = out_dir / 'iridescence_static_sun__kloofendal_sun.zenrender'
+        _write_temporal_setup(
+            base_setup,
+            KLOOFENDAL_HDR.resolve(),
+            [-0.2535724, -0.11110525, 0.080391526],
+            [-0.98871994, 0.09506975, 0.9091774],
+            sun_setup_path,
+        )
+        temporal_views.append({
+            'view_id': 'iridescence_static_sun',
+            'env_id': 'kloofendal_sun',
+            'mode': 'static',
+            'setup_path': str(sun_setup_path),
+            'gltf_path': str(gltf_path.resolve()),
+            'specimen': 'sphere_iridescence',
+            'width': 640,
+            'height': 360,
+            'frames': 55,
+            'capture_frames': list(range(36, 56)),
+        })
+
     pg_manifest = {
         'playground_id': PLAYGROUND_ID,
         'gltf': str(gltf_path.resolve()),
         'package': str(package_path.resolve()),
         'views': generated_views,
+        'temporal_views': temporal_views,
     }
     write_json(out_dir / 'pg_manifest.json', pg_manifest)
     return pg_manifest
 
 
 # Specimens using glTF extensions whose BRDF/media models are not natively represented by Mitsuba 3 `principled`.
-# They remain strictly verified by Tier-B `golden` and visible in whole-frame contact sheets.
-TIER_A_EXCLUDED_SPECIMENS = {
+# They remain visible in whole-frame contact sheets.
+MITSUBA_EXCLUDED_SPECIMENS = {
     'sphere_sheen',          # KHR_materials_sheen (Charlie NDF vs Disney sheen)
     'sphere_iridescence',    # KHR_materials_iridescence (thin-film spectral interference)
     'sphere_dispersion',     # KHR_materials_dispersion (spectral Abbe dispersion)
@@ -261,19 +361,13 @@ TIER_A_EXCLUDED_SPECIMENS = {
 }
 
 
-def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE, ref_spp: int = 64) -> list[ViewSpec]:
+def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE) -> list[ViewSpec]:
     m_path = scene_dir(scene_cache) / 'pg_manifest.json'
     if not m_path.is_file():
         generate(scene_cache)
     pg_manifest = read_json(m_path)
-    specs: list[ViewSpec] = []
-    for entry in pg_manifest['views']:
-        sp_thresholds = {
-            n: PG03_SPECULAR_REFRACTIVE_THRESHOLDS
-            for n in entry['specimens']
-            if n in SPECULAR_REFRACTIVE_NODES
-        }
-        specs.append(ViewSpec(
+    return [
+        ViewSpec(
             view_id=entry['view_id'],
             env_id=entry['env_id'],
             setup_path=Path(entry['setup_path']),
@@ -281,39 +375,152 @@ def get_views(scene_cache: Path = DEFAULT_SCENE_CACHE, ref_spp: int = 64) -> lis
             width=960,
             height=540,
             frames=32,
-            oracle='golden',
-            oracle_spp=32,
-            tier_a_mitsuba=True,
-            tier_a_spp=256,
+            mitsuba_spp=1024,
             specimens=entry['specimens'],
-            tier_a_exclude_specimens=TIER_A_EXCLUDED_SPECIMENS,
-            thresholds=PG03_SPECIMEN_THRESHOLDS,
-            specimen_thresholds=sp_thresholds,
-            tier_a_thresholds=MITSUBA_REF_THRESHOLDS,
+            exclude_specimens=MITSUBA_EXCLUDED_SPECIMENS,
+            thresholds=MITSUBA_REF_THRESHOLDS,
             evaluate_whole_frame=True,
-        ))
-    return specs
+        )
+        for entry in pg_manifest['views']
+    ]
 
 
 def build_references(
     *,
     scene_cache: Path = DEFAULT_SCENE_CACHE,
     cache_root: Path,
-    exe: Path = DEFAULT_ZENAPP,
     force: bool = False,
-    mitsuba_spp: int = 256,
-    engine_spp: int = 64,
-    oracle_mode: str = 'both',
+    mitsuba_spp: int = 1024,
 ) -> list[dict[str, Any]]:
     return build_views_references(
         PLAYGROUND_ID,
-        get_views(scene_cache, ref_spp=engine_spp),
+        get_views(scene_cache),
         cache_root=cache_root,
-        exe=exe,
         force=force,
         mitsuba_spp=mitsuba_spp,
-        oracle_mode=oracle_mode,
     )
+
+
+def _run_temporal_view(
+    *,
+    entry: dict[str, Any],
+    run_dir: Path,
+    exe: Path,
+    prim_cache: dict[Path, list[dict[str, Any]]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    view_id = entry['view_id']
+    env_id = entry['env_id']
+    specimens = entry['specimens'] if 'specimens' in entry else [entry['specimen']]
+    specimen = specimens[0]
+    w, h = int(entry['width']), int(entry['height'])
+    cap_frames = [int(f) for f in entry['capture_frames']]
+    setup_path = Path(entry['setup_path'])
+    gltf_path = Path(entry['gltf_path'])
+
+    cdir = run_dir / PLAYGROUND_ID / f'{view_id}__{env_id}'
+    cdir.mkdir(parents=True, exist_ok=True)
+    prefix = cdir / 'frame'
+    args = [
+        f'--setup={setup_path}',
+        '--fixed-step', '--windowed', f'--width={w}', f'--height={h}',
+        '--backend=hardware', '--gi-method=screen-probes', '--no-ui',
+        '--vsync=0', '--async-compute=0', f'--warmup-frames={entry.get("warmup_frames", 0)}', '--capture-linear-rgb',
+        f'--frames={int(entry["frames"])}', f'--capture={prefix}',
+        '--capture-frames=' + ','.join(map(str, cap_frames)),
+    ]
+    if entry.get('camera_path'):
+        args.insert(1, f'--camera-path={entry["camera_path"]}')
+    cmd = run_zenapp(args, cdir / 'zenapp.log', exe=exe)
+
+    loaded = {f: load_capture_pair(Path(f'{prefix}.frame-{f}.ppm')) for f in cap_frames}
+    finite_ok = all(lin is not None and bool(np.all(np.isfinite(lin))) for _, lin, _ in loaded.values())
+    last_meta = loaded[cap_frames[-1]][2]
+    if gltf_path not in prim_cache:
+        prims, _, _ = load_gltf_primitives(gltf_path)
+        prim_cache[gltf_path] = prims
+    prims = prim_cache[gltf_path]
+
+    srgb_seq = [loaded[f][0] for f in cap_frames]
+    lin_seq = [loaded[f][1] for f in cap_frames]
+    failed: list[str] = []
+    if not finite_ok:
+        failed.append('non_finite_pixels')
+
+    if entry['mode'] == 'orbit':
+        pvs = [loaded[f][2]['projectionViewBits'] for f in cap_frames]
+        motion = evaluate_reprojected_motion_stability(
+            srgb_seq, pvs, prims, only_nodes={specimen}, erode_px=2
+        )
+        if motion['valid_pixels_min'] < 500:
+            failed.append(f'insufficient_reprojected_pixels={motion["valid_pixels_min"]}<500')
+        if motion['max_mc_step_mad_8bit'] > 2.2:
+            failed.append(f'mc_step_mad={motion["max_mc_step_mad_8bit"]:.2f}>2.2')
+        if motion['max_mc_jitter_mad_8bit'] > 1.2:
+            failed.append(f'mc_jitter_mad={motion["max_mc_jitter_mad_8bit"]:.2f}>1.2')
+        if motion['max_mc_jitter_p99_8bit'] > 4.5:
+            failed.append(f'mc_jitter_p99={motion["max_mc_jitter_p99_8bit"]:.2f}>4.5')
+        summary = (
+            f'{specimen}: mc_d1_mad={motion["max_mc_step_mad_8bit"]:.2f}/255, '
+            f'mc_d2_mad={motion["max_mc_jitter_mad_8bit"]:.2f}/255, '
+            f'mc_d2_p99={motion["max_mc_jitter_p99_8bit"]:.2f}/255 '
+            f'(min_px={motion["valid_pixels_min"]})'
+        )
+    elif entry['mode'] == 'return':
+        pose = last_meta['projectionViewBits']
+        if loaded[cap_frames[0]][2]['projectionViewBits'] != pose:
+            failed.append('camera_pose_mismatch')
+        masks = build_specimen_masks(prims, pose, w, h, only_nodes=specimens)
+        summaries = []
+        for name in specimens:
+            mask = masks.get(name)
+            if mask is None:
+                failed.append(f'missing_specimen_mask={name}')
+                continue
+            delta = evaluate_temporal_stability(srgb_seq, roi_mask=mask)['max_step_p99_8bit']
+            if delta > 12.0:
+                failed.append(f'{name}_same_pose_p99={delta:.2f}>12.0')
+            summaries.append(f'{name} p99={delta:.2f}/255')
+        summary = ', '.join(summaries)
+    else:
+        masks = build_specimen_masks(
+            prims, last_meta['projectionViewBits'], w, h, erode_px=2, min_pixels=64, only_nodes=[specimen]
+        )
+        roi_mask = masks.get(specimen)
+        if roi_mask is None or int(np.count_nonzero(roi_mask)) < 500:
+            failed.append(f'missing_specimen_mask={specimen}')
+            stab = evaluate_temporal_stability(srgb_seq, lin_seq)
+        else:
+            stab = evaluate_temporal_stability(srgb_seq, lin_seq, roi_mask=roi_mask)
+            if stab['max_step_mad_8bit'] > 0.6:
+                failed.append(f'step_mad={stab["max_step_mad_8bit"]:.2f}>0.6')
+            if stab['max_step_p99_8bit'] > 2.5:
+                failed.append(f'step_p99={stab["max_step_p99_8bit"]:.2f}>2.5')
+            if stab['max_step_max_8bit'] > 12.0:
+                failed.append(f'step_max={stab["max_step_max_8bit"]:.1f}>12.0')
+            if stab['max_jitter_p99_8bit'] > 1.5:
+                failed.append(f'jitter_p99={stab["max_jitter_p99_8bit"]:.2f}>1.5')
+            if stab['max_jitter_max_8bit'] > 8.0:
+                failed.append(f'jitter_max={stab["max_jitter_max_8bit"]:.1f}>8.0')
+        summary = (
+            f'{specimen}: d1_mad={stab["max_step_mad_8bit"]:.2f}/255, '
+            f'd1_p99={stab["max_step_p99_8bit"]:.2f}/255, '
+            f'd1_max={stab["max_step_max_8bit"]:.1f}/255, '
+            f'd2_max={stab["max_jitter_max_8bit"]:.1f}/255 '
+            f'(px={stab["roi_pixels"]})'
+        )
+
+    check = {
+        'name': f'{view_id}_stability',
+        'view': view_id,
+        'env': env_id,
+        'oracle': 'temporal',
+        'passed': len(failed) == 0,
+        'failed_checks': failed,
+        'summary': summary,
+        'anomaly_pixels': 0,
+    }
+    prov = build_provenance(exe, setup_path, [cmd], last_meta)
+    return check, prov
 
 
 def run_verify(
@@ -324,9 +531,17 @@ def run_verify(
     exe: Path = DEFAULT_ZENAPP,
     rebuild_reference: bool = False,
     save_all_sheets: bool = False,
-    oracle_mode: str = 'both',
     view_filter: str | None = None,
 ) -> dict[str, Any]:
+    m_path = scene_dir(scene_cache) / 'pg_manifest.json'
+    pg_manifest = read_json(m_path) if m_path.is_file() else {}
+    temporal_views = pg_manifest.get('temporal_views', [])
+    if not temporal_views or (
+        KLOOFENDAL_HDR.is_file() and not any(v['view_id'] == 'floor_and_mirror_return' for v in temporal_views)
+    ):
+        generate(scene_cache)
+        pg_manifest = read_json(m_path)
+
     views = get_views(scene_cache)
     if view_filter:
         views = [v for v in views if view_filter in f'{v.view_id}__{v.env_id}']
@@ -342,11 +557,18 @@ def run_verify(
             exe=exe,
             rebuild_reference=rebuild_reference,
             save_all_sheets=save_all_sheets,
-            oracle_mode=oracle_mode,
             primitives_cache=prim_cache,
         )
         all_checks.extend(checks)
         provs[f'{v.view_id}__{v.env_id}'] = prov
+
+    for tv in pg_manifest.get('temporal_views', []):
+        key = f'{tv["view_id"]}__{tv["env_id"]}'
+        if view_filter and view_filter not in key:
+            continue
+        check, prov = _run_temporal_view(entry=tv, run_dir=run_dir, exe=exe, prim_cache=prim_cache)
+        all_checks.append(check)
+        provs[key] = prov
 
     passed = all(c['passed'] for c in all_checks)
     return {
