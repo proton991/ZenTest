@@ -416,7 +416,7 @@ HeapVector<glm::uvec4> RenderScene::BuildTriangleRecords() const
     return {};
 }
 
-void RenderScene::LoadSceneTextures()
+void RenderScene::LoadSceneTextures(const SceneTextureVisitor&)
 {
     m_sceneTextures = sceneInputs.textures;
 

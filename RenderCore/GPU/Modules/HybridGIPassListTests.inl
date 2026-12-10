@@ -131,7 +131,7 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
             "ScreenProbeTrace, ScreenProbeTemporal, ScreenProbeSpatialHorizontal, ScreenProbeSpatial, ScreenProbeSpread, "
             "ScreenProbePrefilter, "
             "ScreenProbeSpecularSpatial, GlossyTrace, GlossyTemporal, GlossyClamp, GlossyHistoryFix, GlossySpatial, "
-            "ScreenProbeGather, "
+            "ScreenProbeGather, ScreenProbeGatherSpecular, "
             "ScreenProbeHistory, GlossyUncovered, ";
         std::string fillHardware = "WorldCacheLighting, WorldCacheStart, ", fillField = fillHardware;
         for (uint32_t bounce = 0; bounce < 4; ++bounce)
@@ -142,9 +142,12 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
         std::string nativePasses = "SkyboxDraw, GBufferFrustumCull, OffScreen, LightOccluders, " + fillHardware + nativeGIPasses
                                  + hardwarePasses.substr(hardwarePasses.find("ReceiverVisibilityCoarse"));
         // The hardware probe trace fuses hit sampling into ScreenProbeProposal, then traces and shades its
-        // recorded samples before temporal integration accumulates them.
+        // recorded samples before temporal integration accumulates them. Hardware glossy reflections
+        // likewise separate record-only tracing from opaque shading and indirect rare-bounce continuation.
         nativePasses.replace(nativePasses.find("ScreenProbeTrace, "), std::string_view("ScreenProbeTrace, ").size(),
-                             "ScreenProbeTraceHits, ScreenProbeShadeHits, ");
+                             "ScreenProbeTraceHits, ScreenProbeShadeHits, ScreenProbeShadeMiss, ");
+        nativePasses.replace(nativePasses.find("GlossyTrace, "), std::string_view("GlossyTrace, ").size(),
+                             "GlossyTraceHits, GlossyShadeHits, GlossyBounce, ");
         // Hardware probes leave the environment's source tiles to per-pixel shadow rays; ScreenProbeHistory
         // writes both the residual sky history and the composed lit sky output.
         const std::string nativeWithoutSky = nativePasses;
@@ -227,8 +230,8 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
             {
                 if (temporal)
                 {
-                    // Both diffuse signals go through history before scene lighting samples them.
-                    EXPECT_EQ(CountPassOutputReads(*device, "ScreenProbeGather", "ScreenProbeHistory"), 2u);
+                    // Both diffuse signals and the gathered probe noise feed pixel history before scene lighting.
+                    EXPECT_EQ(CountPassOutputReads(*device, "ScreenProbeGather", "ScreenProbeHistory"), 3u);
                     EXPECT_EQ(CountPassOutputReads(*device, "ScreenProbeHistory", "SceneLighting"), 2u);
                 }
                 else
@@ -282,7 +285,25 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
             {
                 const size_t firstSpecular = expected.find("ScreenProbePrefilter");
                 expected.erase(firstSpecular, expected.find("ScreenProbeGather") - firstSpecular);
+                expected.erase(expected.find("ScreenProbeGatherSpecular, "),
+                               std::string_view("ScreenProbeGatherSpecular, ").size());
                 expected.erase(expected.find("GlossyUncovered, "), std::string_view("GlossyUncovered, ").size());
+            }
+            if (native && !diffuseOnly)
+            {
+                if (temporal)
+                {
+                    const std::string_view previous = "ScreenProbeGatherSpecular, ScreenProbeHistory, ";
+                    expected.replace(expected.find(previous), previous.size(),
+                                     "ScreenProbeHistory, ScreenProbeGatherSpecularRough, ScreenProbeGatherSpecularGlossy, ");
+                }
+                if (hardware && device->GetGPUInfo().rayTracing.indirect)
+                {
+                    const std::string_view uncovered = "GlossyUncovered, ";
+                    expected.insert(
+                        expected.find(uncovered) + uncovered.size(),
+                        "GlossyEdgeCoverage, GlossyEdgeShadeHits, GlossyEdgeBounce, GlossyEdgeCombine, GlossyUncoveredEdges, ");
+                }
             }
             EXPECT_EQ(second, expected) << queues;
             if (tier == 2u && budgetAvailable)
