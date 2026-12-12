@@ -779,6 +779,8 @@ TEST_F(RenderCoreTest, PipelineCacheReusesDynamicAttachmentsAndKeepsLegacyKeysSe
 
     RHIGfxPipelineStates states;
 
+    states.dynamicStates.Enable(RHIDynamicState::eViewport, RHIDynamicState::eScissor);
+
     states.colorBlendState.AddAttachment();
 
     RHIPipeline* pipeline = device->GetOrCreateGfxPipeline(states, shader, &first, {});
