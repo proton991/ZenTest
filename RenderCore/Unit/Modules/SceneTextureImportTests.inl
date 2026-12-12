@@ -737,7 +737,7 @@ TEST_F(RenderCoreEnvironmentTest, AuthoredEnvironmentKeepsRoughnessMipsAndOnlyGe
 
         info.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = shader[2];
 
-        RegisterReflectedShader(shader[0], info);
+        RegisterReflectedShader(*rhi, shader[0], info);
 
         CreateTestShaderProgram(device, shader[0]);
     }

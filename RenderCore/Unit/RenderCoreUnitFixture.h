@@ -292,7 +292,7 @@ struct SceneInputs
 extern std::unordered_map<std::string, asset::TextureInfo> textureFiles;
 extern SceneInputs                                         sceneInputs;
 
-void           RegisterReflectedShader(NameID name, RHIShaderCreateInfo info);
+void           RegisterReflectedShader(TestRHI& rhi, NameID name, RHIShaderCreateInfo info);
 ShaderProgram* CreateTestShaderProgram(RenderDevice* device, NameID name);
 
 class RenderCoreTest : public testing::Test
@@ -320,8 +320,9 @@ protected:
                                 HeapVector<RHIBuffer*>&  ownedBuffers,
                                 HeapVector<RHITexture*>& ownedTextures);
 
-    TestRHI*      rhi{nullptr};
-    RenderDevice* device{nullptr};
+    DestructionLog destroyed;
+    TestRHI*       rhi{nullptr};
+    RenderDevice*  device{nullptr};
 };
 
 class RenderCoreEnvironmentTest : public RenderCoreTest
@@ -371,8 +372,12 @@ protected:
 class TestVoxelVolumes : public VoxelizerBase
 {
 public:
-    TestVoxelVolumes(RenderDevice* device, DataFormat format, bool radianceInputs = false, uint32_t dimension = 8) :
-        VoxelizerBase(device), m_radianceInputs(radianceInputs)
+    TestVoxelVolumes(TestRHI&      backend,
+                     RenderDevice* device,
+                     DataFormat    format,
+                     bool          radianceInputs = false,
+                     uint32_t      dimension      = 8) :
+        VoxelizerBase(device), m_backend(backend), m_radianceInputs(radianceInputs)
     {
         m_voxelTexResolution = dimension;
 
@@ -389,7 +394,7 @@ public:
 
         info.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "VoxelGI/clear_owners.comp.spv";
 
-        RegisterReflectedShader("VoxelClearOwnersSP", info);
+        RegisterReflectedShader(m_backend, "VoxelClearOwnersSP", info);
 
         CreateTestShaderProgram(m_pRenderDevice, "VoxelClearOwnersSP");
 
@@ -426,13 +431,14 @@ public:
 
         info.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "VoxelGI/clear_owners_averaged.comp.spv";
 
-        RegisterReflectedShader("VoxelClearOwnersAveragedSP", info);
+        RegisterReflectedShader(m_backend, "VoxelClearOwnersAveragedSP", info);
 
         CreateTestShaderProgram(m_pRenderDevice, "VoxelClearOwnersAveragedSP");
     }
 
 private:
-    bool m_radianceInputs;
+    TestRHI& m_backend;
+    bool     m_radianceInputs;
 
     void BuildRenderGraph(const RenderView&) override {}
 };

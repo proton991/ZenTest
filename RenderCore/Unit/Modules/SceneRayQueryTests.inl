@@ -187,7 +187,7 @@ protected:
         RHIShaderCreateInfo shader;
         shader.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
         shader.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "VoxelGI/Calibration/ray_query_check.comp.spv";
-        RegisterReflectedShader("PortableRayQuery", shader);
+        RegisterReflectedShader(*rhi, "PortableRayQuery", shader);
         CreateTestShaderProgram(device, "PortableRayQuery");
     }
 

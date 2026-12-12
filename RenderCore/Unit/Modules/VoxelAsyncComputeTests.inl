@@ -16,7 +16,7 @@ protected:
 
 TEST_P(VoxelAsyncResetTest, OwnerResetRespectsComputeQueueSupport)
 {
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
     volumes.Init();
     for (RDGQueuePreference preference : {RDGQueuePreference::eDefault, RDGQueuePreference::ePreferAsyncCompute})
     {

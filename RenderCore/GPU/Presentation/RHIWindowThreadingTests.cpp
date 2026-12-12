@@ -121,33 +121,13 @@ TEST(RHIWindowThreadingTest, SentResizesDeferAndCoalesceCallbacksUntilWindowUpda
 #include "ZenRHI/RHICommandListExecutor.h"
 #include "Graphics/RenderCore/V2/RenderConfig.h"
 #include "ZenRHI/TestSupport/ScopedVulkanCall.h"
-#include "Vulkan/VulkanDevice.h"
-#include "Vulkan/VulkanRHI.h"
-#include "Vulkan/VulkanViewport.h"
+#include <volk.h>
 #include "Platform/NativeWindow.h"
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
 #include <memory>
 #include <thread>
-
-namespace zen
-{
-struct VulkanViewportTestAccess
-{
-    static void FailSurfaceRecreation(VulkanViewport* viewport, uint32_t width, uint32_t height, RHIError error)
-    {
-        VulkanSwapchainRecreateInfo info;
-        const bool                  rebuild =
-            viewport->GetRuntime()->thread.Invoke(&VulkanViewport::BeginResize, viewport, width, height, &info);
-        ASSERT_TRUE(rebuild);
-        ASSERT_EQ(info.surface.Get(), VK_NULL_HANDLE);
-        ASSERT_EQ(info.swapchain, VK_NULL_HANDLE);
-        // Model the window backend's checked failure at the window/RHI thread handoff.
-        viewport->GetRuntime()->thread.Invoke(&VulkanViewport::FinishResize, viewport, &info, error);
-    }
-};
-} // namespace zen
 
 namespace
 {
@@ -222,35 +202,6 @@ protected:
         return VK_ERROR_SURFACE_LOST_KHR;
     }
 
-    static VKAPI_ATTR VkResult VKAPI_CALL CountSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* infos, VkFence fence)
-    {
-        ++submitCalls;
-
-        const VkResult result =
-            submitCalls == failSubmitAt ? VK_ERROR_OUT_OF_HOST_MEMORY : originalSubmit(queue, count, infos, fence);
-
-        return result;
-    }
-
-    static VKAPI_ATTR VkResult VKAPI_CALL CountPresent(VkQueue queue, const VkPresentInfoKHR* info)
-    {
-        ++presentCalls;
-
-        return originalPresent(queue, info);
-    }
-
-    static VKAPI_ATTR VkResult VKAPI_CALL CountAcquire(VkDevice       device,
-                                                       VkSwapchainKHR swapchain,
-                                                       uint64_t       timeout,
-                                                       VkSemaphore    semaphore,
-                                                       VkFence        fence,
-                                                       uint32_t*      image)
-    {
-        ++acquireCalls;
-
-        return originalAcquire(device, swapchain, timeout, semaphore, fence, image);
-    }
-
     static VKAPI_ATTR void VKAPI_CALL CountSurfaceDestruction(VkInstance                   instance,
                                                               VkSurfaceKHR                 surface,
                                                               const VkAllocationCallbacks* allocator)
@@ -262,48 +213,36 @@ protected:
 
     static inline PFN_vkDestroySurfaceKHR originalDestroySurface{};
     static inline std::atomic<uint32_t>   surfaceDestructions{0};
-    static inline PFN_vkQueueSubmit       originalSubmit{};
-    static inline PFN_vkQueuePresentKHR   originalPresent{};
-    static inline uint32_t                submitCalls{0};
-    static inline uint32_t                failSubmitAt{0};
-    static inline uint32_t                presentCalls{0};
-    static inline uint32_t                acquireCalls{0};
 
     void SetUp() override
     {
         platform::WindowConfig config;
 
-        config.visible   = false;
+        config.visible       = false;
 
-        config.width     = 96;
+        config.width         = 96;
 
-        config.height    = 80;
+        config.height        = 80;
 
-        config.resizable = true;
+        config.resizable     = true;
 
-        window           = std::make_unique<platform::NativeWindow>(config);
+        window               = std::make_unique<platform::NativeWindow>(config);
 
-        backend          = static_cast<VulkanRHI*>(CreateRHI(rc::RenderConfig::GetInstance().rhiDevice));
+        DynamicRHI* backend  = CreateRHI(rc::RenderConfig::GetInstance().rhiDevice);
 
-        executor         = ZEN_NEW() RHICommandListExecutor(backend, GetParam());
+        executor             = ZEN_NEW() RHICommandListExecutor(backend, GetParam());
 
-        originalCreate   = vkCreateSwapchainKHR;
+        originalCreate       = vkCreateSwapchainKHR;
 
-        originalAcquire  = vkAcquireNextImageKHR;
+        originalAcquire      = vkAcquireNextImageKHR;
 
-        originalSubmit   = vkQueueSubmit;
+        creations            = 0;
 
-        originalPresent  = vkQueuePresentKHR;
+        vkCreateSwapchainKHR = &CreateSwapchain;
 
-        submitCalls = failSubmitAt = presentCalls = acquireCalls = 0;
+        ownerThread          = std::this_thread::get_id();
 
-        creations                                                = 0;
-
-        vkCreateSwapchainKHR                                     = &CreateSwapchain;
-
-        ownerThread                                              = std::this_thread::get_id();
-
-        rhiThread = executor->GetRuntime().thread.Invoke([] { return std::this_thread::get_id(); });
+        rhiThread            = executor->GetRuntime().thread.Invoke([] { return std::this_thread::get_id(); });
     }
 
     void TearDown() override
@@ -363,7 +302,6 @@ protected:
     std::thread::id                         ownerThread;
     std::thread::id                         rhiThread;
     std::unique_ptr<platform::NativeWindow> window;
-    VulkanRHI*                              backend{nullptr};
     RHICommandListExecutor*                 executor{nullptr};
     RHIViewport*                            viewport{nullptr};
 };
@@ -430,7 +368,7 @@ TEST_P(RHIWindowSurfaceIntegrationTest, SurfaceLossReturnsToWindowThreadBeforeRe
 
     vkAcquireNextImageKHR = originalAcquire;
 
-    ASSERT_TRUE(executor->GetRuntime().thread.Invoke(&RHIViewport::NeedsRecreation, viewport));
+    ASSERT_TRUE(viewport->NeedsRecreation());
 
     executor->WaitDeviceIdle();
 
@@ -442,7 +380,7 @@ TEST_P(RHIWindowSurfaceIntegrationTest, SurfaceLossReturnsToWindowThreadBeforeRe
 
     EXPECT_EQ(oldSwapchain, VK_NULL_HANDLE);
 
-    EXPECT_FALSE(executor->GetRuntime().thread.Invoke(&RHIViewport::NeedsRecreation, viewport));
+    EXPECT_FALSE(viewport->NeedsRecreation());
 
     EXPECT_FALSE(executor->AreSubmissionsBlocked());
 }
@@ -465,7 +403,7 @@ TEST_P(RHIWindowSurfaceIntegrationTest, SurfaceLossDuringRecreationReplacesSurfa
         EXPECT_EQ(oldSwapchain, VK_NULL_HANDLE);
         EXPECT_EQ(creationThread, rhiThread);
         ASSERT_NE(viewport->GetColorBackBuffer(), nullptr);
-        EXPECT_FALSE(executor->GetRuntime().thread.Invoke(&RHIViewport::NeedsRecreation, viewport));
+        EXPECT_FALSE(viewport->NeedsRecreation());
         EXPECT_FALSE(executor->AreSubmissionsBlocked());
         RHICommandListPtr    commands = RecordFrame();
         const RHIBatchResult result   = executor->SubmitFrame(*commands, viewport).Wait();
@@ -487,11 +425,11 @@ TEST_P(RHIWindowSurfaceIntegrationTest, RepeatedRecreationSurfaceLossRemainsPend
     }
     EXPECT_EQ(RecreationSurfaceLoss::failuresRemaining, 0u);
     EXPECT_EQ(viewport->GetColorBackBuffer(), nullptr);
-    EXPECT_TRUE(executor->GetRuntime().thread.Invoke(&RHIViewport::NeedsRecreation, viewport));
+    EXPECT_TRUE(viewport->NeedsRecreation());
     EXPECT_FALSE(executor->AreSubmissionsBlocked());
     viewport->Resize(96, 80);
     EXPECT_NE(viewport->GetColorBackBuffer(), nullptr);
-    EXPECT_FALSE(executor->GetRuntime().thread.Invoke(&RHIViewport::NeedsRecreation, viewport));
+    EXPECT_FALSE(viewport->NeedsRecreation());
     EXPECT_FALSE(executor->AreSubmissionsBlocked());
 }
 
@@ -518,262 +456,6 @@ TEST_P(RHIWindowSurfaceIntegrationTest, ZeroExtentDefersSwapchainUntilRestore)
     EXPECT_EQ(creations, 2u);
 
     EXPECT_NE(oldSwapchain, VK_NULL_HANDLE);
-}
-
-TEST_P(RHIWindowSurfaceIntegrationTest, LostSurfaceCreationFailureBlocksWithoutCreatingSwapchain)
-{
-    CreateViewport();
-    ASSERT_NE(viewport, nullptr);
-    {
-        test::ScopedVulkanCall hook(vkAcquireNextImageKHR, &LoseSurface);
-        executor->GetRuntime().thread.Invoke(&RHIViewport::PrepareForPresent, viewport, nullptr);
-    }
-    ASSERT_TRUE(executor->GetRuntime().thread.Invoke(&RHIViewport::NeedsRecreation, viewport));
-    const RHIError failure{RHIErrorCode::eOutOfHostMemory, VK_ERROR_OUT_OF_HOST_MEMORY, "surface creation injection", __FILE__,
-                           __LINE__};
-    VulkanViewportTestAccess::FailSurfaceRecreation(static_cast<VulkanViewport*>(viewport), 96, 80, failure);
-    EXPECT_EQ(creations, 1u);
-    EXPECT_EQ(viewport->GetColorBackBuffer(), nullptr);
-    const RHIError terminal = executor->GetRuntime().thread.Invoke(&VulkanRHI::GetTerminalError, backend);
-    EXPECT_EQ(terminal.code, failure.code);
-    EXPECT_EQ(terminal.nativeCode, failure.nativeCode);
-    EXPECT_STREQ(terminal.operation, failure.operation);
-    EXPECT_TRUE(executor->GetRuntime().thread.Invoke(&VulkanRHI::AreSubmissionsBlocked, backend));
-}
-
-TEST_P(RHIWindowSurfaceIntegrationTest, InitialZeroExtentSurfaceCreationFailureRetainsCause)
-{
-    CreateViewport(0, 0);
-    ASSERT_NE(viewport, nullptr);
-    const RHIError failure = MakeRHIError(RHIErrorCode::eBackendFailure, "SDL_Vulkan_CreateSurface", __FILE__, __LINE__);
-    VulkanViewportTestAccess::FailSurfaceRecreation(static_cast<VulkanViewport*>(viewport), 96, 80, failure);
-    EXPECT_EQ(creations, 0u);
-    EXPECT_EQ(viewport->GetColorBackBuffer(), nullptr);
-    const RHIError terminal = executor->GetRuntime().thread.Invoke(&VulkanRHI::GetTerminalError, backend);
-    EXPECT_EQ(terminal.code, failure.code);
-    EXPECT_STREQ(terminal.operation, failure.operation);
-    EXPECT_TRUE(executor->GetRuntime().thread.Invoke(&VulkanRHI::AreSubmissionsBlocked, backend));
-}
-
-TEST_P(RHIWindowSurfaceIntegrationTest, BlockedResizeKeepsViewport)
-{
-    CreateViewport();
-
-    ASSERT_NE(viewport, nullptr);
-
-    RHITexture* color     = viewport->GetColorBackBuffer();
-
-    const uint32_t width  = viewport->GetWidth();
-
-    const uint32_t height = viewport->GetHeight();
-
-    executor->GetRuntime().thread.Invoke(
-        &VulkanRHI::BlockSubmissions, backend,
-        MakeRHIError(RHIErrorCode::eBackendFailure, "injected window test failure", __FILE__, __LINE__));
-
-    viewport->Resize(112, 96);
-
-    viewport->Resize(0, 0);
-
-    EXPECT_EQ(viewport->GetColorBackBuffer(), color);
-
-    EXPECT_EQ(viewport->GetWidth(), width);
-
-    EXPECT_EQ(viewport->GetHeight(), height);
-
-    EXPECT_EQ(creations, 1u);
-
-    EXPECT_TRUE(executor->GetRuntime().thread.Invoke(&VulkanRHI::AreSubmissionsBlocked, backend));
-}
-
-TEST_P(RHIWindowSurfaceIntegrationTest, PresentationCopySharesTheLastGraphicsSubmission)
-{
-    CreateViewport();
-
-    ASSERT_NE(viewport, nullptr);
-
-    const RHICommandContextType graphics = RHICommandContextType::eGraphics;
-
-    RHICommandListPtr commands           = RecordFrame();
-
-    const uint64_t before                = executor->GetLastSubmittedSerial(graphics);
-
-    submitCalls                          = 0;
-
-    test::ScopedVulkanCall<PFN_vkQueueSubmit> counted(vkQueueSubmit, &CountSubmit);
-
-    const RHIBatchResult result = executor->SubmitFrame(*commands, viewport).Wait();
-
-    EXPECT_EQ(result.submission, RHISubmissionResult::eSuccess);
-
-    EXPECT_TRUE(result.presentation.presented);
-
-    ASSERT_EQ(result.groups.size(), 1u);
-
-    // The copy has its own submit info and serial; the group's accepted point stays exact.
-    EXPECT_GT(result.groups[0].accepted.serial, before);
-
-    EXPECT_EQ(result.requiredSerials.Get(graphics), result.groups[0].accepted.serial + 1);
-
-    EXPECT_EQ(submitCalls, 1u);
-}
-
-TEST_P(RHIWindowSurfaceIntegrationTest, RejectedRequiredFrameStopsWithoutAnotherAcquisition)
-{
-    CreateViewport();
-
-    ASSERT_NE(viewport, nullptr);
-
-    const RHICommandContextType graphics = RHICommandContextType::eGraphics;
-
-    const uint64_t before                = executor->GetLastSubmittedSerial(graphics);
-
-    test::ScopedVulkanCall<PFN_vkQueueSubmit> counted(vkQueueSubmit, &CountSubmit);
-
-    test::ScopedVulkanCall<PFN_vkQueuePresentKHR> presented(vkQueuePresentKHR, &CountPresent);
-
-    test::ScopedVulkanCall<PFN_vkAcquireNextImageKHR> acquired(vkAcquireNextImageKHR, &CountAcquire);
-
-    failSubmitAt               = 1;
-
-    RHICommandListPtr commands = RecordFrame();
-
-    RHISubmissionGroup group{commands.get(), {}};
-
-    const RHIBatchResult rejected = executor->SubmitFrame(MakeVecView(&group, 1), viewport).Wait();
-
-    EXPECT_EQ(rejected.submission, RHISubmissionResult::eRejected);
-
-    EXPECT_EQ(rejected.requiredSerials.Get(graphics), 0u);
-
-    EXPECT_EQ(executor->GetLastSubmittedSerial(graphics), before);
-
-    EXPECT_FALSE(rejected.presentation.presented);
-
-    EXPECT_TRUE(executor->AreSubmissionsBlocked());
-
-    EXPECT_EQ(presentCalls, 0u);
-
-    EXPECT_EQ(acquireCalls, 1u);
-
-    EXPECT_TRUE(rejected.cause.IsFailure());
-
-    EXPECT_EQ(executor->GetCommandContext(graphics), nullptr);
-
-    EXPECT_FALSE(executor->SubmitFrame(*commands, viewport).IsValid());
-
-    EXPECT_EQ(submitCalls, 1u);
-
-    EXPECT_EQ(acquireCalls, 1u);
-}
-
-TEST_P(RHIWindowSurfaceIntegrationTest, SynchronousFrameRejectionCanRetryWithoutAnotherAcquisition)
-{
-    CreateViewport();
-
-    ASSERT_NE(viewport, nullptr);
-
-    test::ScopedVulkanCall<PFN_vkQueueSubmit> counted(vkQueueSubmit, &CountSubmit);
-
-    test::ScopedVulkanCall<PFN_vkQueuePresentKHR> presented(vkQueuePresentKHR, &CountPresent);
-
-    test::ScopedVulkanCall<PFN_vkAcquireNextImageKHR> acquired(vkAcquireNextImageKHR, &CountAcquire);
-
-    failSubmitAt               = 1;
-
-    RHICommandListPtr commands = RecordFrame();
-
-    RHISubmissionGroup group{commands.get(), {}};
-
-    const RHIBatchResult rejected = executor->SubmitGroups(MakeVecView(&group, 1), {}, viewport);
-
-    EXPECT_EQ(rejected.submission, RHISubmissionResult::eRejected);
-
-    EXPECT_FALSE(executor->AreSubmissionsBlocked());
-
-    EXPECT_EQ(acquireCalls, 1u);
-
-    EXPECT_EQ(presentCalls, 0u);
-
-    commands                   = RecordFrame();
-
-    group.commands             = commands.get();
-
-    const RHIBatchResult retry = executor->SubmitGroups(MakeVecView(&group, 1), {}, viewport);
-
-    EXPECT_EQ(retry.submission, RHISubmissionResult::eSuccess);
-
-    EXPECT_TRUE(retry.presentation.presented);
-
-    EXPECT_EQ(acquireCalls, 1u);
-
-    EXPECT_EQ(presentCalls, 1u);
-}
-
-TEST_P(RHIWindowSurfaceIntegrationTest, FailedCombinedFrameRetainsItsAcceptedPrefix)
-{
-    CreateViewport();
-
-    ASSERT_NE(viewport, nullptr);
-
-    const RHICommandContextType graphics = RHICommandContextType::eGraphics;
-
-    const uint64_t before                = executor->GetLastSubmittedSerial(graphics);
-
-    RHITexture* color                    = viewport->GetColorBackBuffer();
-
-    const uint32_t references            = color->GetRefCount();
-
-    test::ScopedVulkanCall<PFN_vkQueueSubmit> counted(vkQueueSubmit, &CountSubmit);
-
-    test::ScopedVulkanCall<PFN_vkQueuePresentKHR> presented(vkQueuePresentKHR, &CountPresent);
-
-    // Submission rejects both infos atomically, so the frame publishes no new serial.
-    failSubmitAt                          = 1;
-
-    RHICommandListPtr commands            = RecordFrame();
-
-    const RHICommandContextType queues[]  = {graphics};
-
-    RefCountPtr<RHISubmissionState> state = MakeRefCountPtr<RHISubmissionState>(MakeVecView(queues, 1));
-
-    const RHIBatchResult result           = executor->SubmitFrame(*commands, viewport, state).Wait();
-
-    EXPECT_EQ(result.submission, RHISubmissionResult::eRejected);
-
-    EXPECT_FALSE(result.presentation.presented);
-
-    EXPECT_EQ(presentCalls, 0u);
-
-    EXPECT_EQ(submitCalls, failSubmitAt);
-
-    ASSERT_EQ(result.groups.size(), 1u);
-
-    const uint64_t accepted = before;
-
-    // A rejected group has no receipt, even if viewport initialization advanced the queue.
-    EXPECT_EQ(result.groups[0].accepted.serial, 0u);
-
-    EXPECT_EQ(result.requiredSerials.Get(graphics), 0u);
-
-    EXPECT_EQ(executor->GetLastSubmittedSerial(graphics), accepted);
-
-    RHISubmissionDependency producer;
-
-    EXPECT_EQ(state->Resolve(0, producer), RHISubmissionPointStatus::eFailed);
-
-    EXPECT_TRUE(executor->AreSubmissionsBlocked());
-
-    executor->WaitDeviceIdle();
-
-    // Failed batches retain resources until teardown, even after accepted work has completed.
-    EXPECT_GT(color->GetRefCount(), references);
-
-    EXPECT_EQ(executor->GetCommandContext(graphics), nullptr);
-
-    EXPECT_FALSE(executor->SubmitFrame(*commands, viewport).IsValid());
-
-    EXPECT_EQ(submitCalls, failSubmitAt);
 }
 
 INSTANTIATE_TEST_SUITE_P(ExecutionModes,

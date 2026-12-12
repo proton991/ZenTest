@@ -1,7 +1,8 @@
 #include <cstdlib>
 #include <string_view>
 #include <vector>
-#include "VulkanIntegrationFixture.h"
+#include <volk.h>
+#include "ZenRHI/RHICommandListExecutor.h"
 #include "ZenRHI/TestSupport/ScopedVulkanCall.h"
 #include "Graphics/RenderCore/V2/RenderConfig.h"
 #include "Graphics/RenderCore/V2/RenderDevice.h"
@@ -9,10 +10,6 @@
 #include "Graphics/RenderCore/V2/ShaderProgram.h"
 #include "Graphics/RenderCore/V2/Renderer/SceneCulling.h"
 #include "Graphics/RenderCore/V2/RenderGraph/RenderGraph.h"
-#include "Vulkan/VulkanCommandList.h"
-#include "Vulkan/VulkanDevice.h"
-#include "Vulkan/VulkanTexture.h"
-#include "Vulkan/VulkanSynchronization.h"
 #include "Platform/NativeWindow.h"
 #include <gtest/gtest.h>
 #include <atomic>
@@ -86,31 +83,26 @@ protected:
 public:
     void ReadBack(RHIBuffer* destination)
     {
-        VulkanTexture*           source  = static_cast<VulkanTexture*>(viewport->GetColorBackBuffer());
-        VulkanRHI*               backend = source->GetRHI();
-        VulkanCommandListContext context(RHICommandContextType::eGraphics, backend->GetDevice());
-        ASSERT_TRUE(context.EnsureRecording());
-        const VkCommandBuffer commands = context.GetCommandBuffer()->GetVkHandle();
-        VulkanPipelineBarrier before;
-        before.AddImageBarrier(source->GetVkImage(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, source->GetVkSubresourceRange(),
-                               VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                               VK_ACCESS_TRANSFER_READ_BIT);
-        before.Execute(commands, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        RHITexture*       source = viewport->GetColorBackBuffer();
+        RHICommandListPtr commands(RHICommandList::Create(GDynamicRHI->GetCommandContext(RHICommandContextType::eGraphics)));
+        const RHIFlags<RHIPipelineStageFlagBits> transfer(RHIPipelineStageFlagBits::eTransfer);
+        const RHIFlags<RHIPipelineStageFlagBits> color(RHIPipelineStageFlagBits::eColorAttachmentOutput);
+        const RHITextureSubresourceRange         range = viewport->GetColorBackBufferRange();
+        RHITextureTransition before{RHIAccessMode::eReadWrite,         RHIAccessMode::eRead,          source,
+                                    RHITextureUsage::eColorAttachment, RHITextureUsage::eTransferSrc, range};
+        commands->AddTransitions(color, transfer, {}, {}, MakeVecView(before));
+
         RHIBufferTextureCopyRegion region{};
-        region.textureSubresources.aspect = RHIFlags<RHITextureAspectFlagBits>(RHITextureAspectFlagBits::eColor);
-        region.textureSize                = {source->GetWidth(), source->GetHeight(), 1};
-        context.RHICopyTextureToBuffer(source, destination, MakeVecView(region));
-        VulkanPipelineBarrier after;
-        after.AddImageBarrier(source->GetVkImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, source->GetVkSubresourceRange(),
-                              VK_ACCESS_TRANSFER_READ_BIT,
-                              VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-        after.AddMemoryBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
-        after.Execute(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_HOST_BIT);
-        ASSERT_EQ(context.SubmitRecordedWorkloads(), RHISubmissionResult::eSuccess);
-        backend->WaitDeviceIdle();
+        region.textureSubresources.aspect.SetFlag(RHITextureAspectFlagBits::eColor);
+        region.textureSize = {source->GetWidth(), source->GetHeight(), 1};
+        commands->CopyTextureToBuffer(source, destination, MakeVecView(region));
+
+        RHITextureTransition after{RHIAccessMode::eRead,          RHIAccessMode::eReadWrite,         source,
+                                   RHITextureUsage::eTransferSrc, RHITextureUsage::eColorAttachment, range};
+        commands->AddTransitions(transfer, color, {}, {}, MakeVecView(after));
+        RHICommandList* lists[] = {commands.get()};
+        ASSERT_EQ(GDynamicRHI->SubmitCommandLists(lists), RHISubmissionResult::eSuccess);
+        GDynamicRHI->WaitDeviceIdle();
     }
 
     void PrepareRenderer()
@@ -158,7 +150,7 @@ TEST_P(VulkanPresentationReviewTest, ClearOnlyGraphPresentsAndNextAttachmentFram
     info.usageFlags.SetFlag(RHIBufferUsageFlagBits::eTransferDstBuffer);
     RHIBuffer* readback = device->CreateBuffer(info);
     ASSERT_NE(readback, nullptr);
-    GDynamicRHI->GetRuntime().thread.Invoke(&VulkanPresentationReviewTest::ReadBack, this, readback);
+    ASSERT_NO_FATAL_FAILURE(ReadBack(readback));
     const uint8_t* pixels = readback->Map();
     ASSERT_NE(pixels, nullptr);
     for (uint64_t i = 0; i < info.size; ++i)

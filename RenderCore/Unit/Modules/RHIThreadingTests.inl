@@ -25,7 +25,8 @@ TEST(RHIQueueCapabilitiesTest, RenderDeviceResolvesStartupPolicyBeforeInitializa
     {
         for (const Case& test : cases)
         {
-            TestRHI* backend                     = ZEN_NEW() TestRHI();
+            DestructionLog log;
+            TestRHI*       backend               = ZEN_NEW() TestRHI(log);
             backend->submissionQueueCapabilities = test.capabilities;
             GDynamicRHI                          = backend;
             RenderDevice device(RHIAPIType::eVulkan, 2, cpuMode, test.mode);

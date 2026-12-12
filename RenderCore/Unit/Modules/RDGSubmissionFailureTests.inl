@@ -156,7 +156,7 @@ TEST_P(RDGScheduledSubmissionTest, DeclinedHandoffRetainsPriorHistoryAndAllowsRe
 
 TEST_P(RDGScheduledSubmissionTest, ImmediateHandoffFailureCanRestoreConsumedVoxelRequest)
 {
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
     volumes.Init();
     RenderGraph& graph = *device->GetCurrentFrameRDG();
     ASSERT_TRUE(graph.Begin());

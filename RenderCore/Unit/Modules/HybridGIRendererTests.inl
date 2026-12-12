@@ -1,4 +1,4 @@
-void CreateHybridTestShaders(RenderDevice* device)
+void CreateHybridTestShaders(TestRHI* rhi, RenderDevice* device)
 {
     for (const std::array<const char*, 2>& shader :
          {std::array<const char*, 2>{"HybridTraceHardwareSP", "VoxelGI/hybrid_trace_hardware.comp.spv"},
@@ -55,14 +55,14 @@ void CreateHybridTestShaders(RenderDevice* device)
         RHIShaderCreateInfo info;
         info.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
         info.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = shader[1];
-        RegisterReflectedShader(shader[0], info);
+        RegisterReflectedShader(*rhi, shader[0], info);
         CreateTestShaderProgram(device, shader[0]);
     }
     RHIShaderCreateInfo receiverInfo;
     receiverInfo.stageFlags.SetFlags(RHIShaderStageFlagBits::eVertex, RHIShaderStageFlagBits::eFragment);
     receiverInfo.spirvFileName[ToUnderlying(RHIShaderStage::eVertex)]   = "SceneRenderer/receiver.vert.spv";
     receiverInfo.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = "SceneRenderer/receiver.frag.spv";
-    RegisterReflectedShader("HybridReceiverSP", receiverInfo);
+    RegisterReflectedShader(*rhi, "HybridReceiverSP", receiverInfo);
     CreateTestShaderProgram(device, "HybridReceiverSP");
 }
 
@@ -89,7 +89,7 @@ TEST_F(RenderCoreTest, ReSTIRHistoriesSurviveLightEditsAndFollowDeclinedModeChan
 {
     rhi->info.rayQuery              = {true, true, true, true, true, 256, 1024, 1024, 1024};
     rhi->info.maxStorageBufferRange = UINT32_MAX;
-    CreateHybridTestShaders(device);
+    CreateHybridTestShaders(rhi, device);
     TestViewport            viewport;
     HeapVector<RHIBuffer*>  ownedBuffers;
     HeapVector<RHITexture*> ownedTextures;
@@ -102,7 +102,7 @@ TEST_F(RenderCoreTest, ReSTIRHistoriesSurviveLightEditsAndFollowDeclinedModeChan
     RenderScene      scene(device, data);
     SceneLight       light;
     const LightId    lightId = scene.GetLights().Add(light);
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
     volumes.Init();
     volumes.SetRenderScene(&scene);
     VoxelGIRenderer gi(device, &volumes);
@@ -213,7 +213,7 @@ TEST_F(RenderCoreTest, ReSTIRHistoriesSurviveLightEditsAndFollowDeclinedModeChan
 
 TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerView)
 {
-    CreateHybridTestShaders(device);
+    CreateHybridTestShaders(rhi, device);
     TestViewport            viewport;
     HeapVector<RHIBuffer*>  ownedBuffers;
     HeapVector<RHITexture*> ownedTextures;
@@ -226,7 +226,7 @@ TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerVie
     SceneData data{};
     data.pScene = &source;
     RenderScene      scene(device, data);
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
     volumes.Init();
     volumes.SetRenderScene(&scene);
     VoxelGIRenderer gi(device, &volumes);
@@ -241,7 +241,7 @@ TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerVie
     // Compute GI traces the scene's distance field, published before the first gathered frame.
     sceneInputs.vertices = Buffer(sizeof(asset::Vertex));
     ownedBuffers.push_back(sceneInputs.vertices);
-    ASSERT_TRUE(PrepareComputeField(device, gi));
+    ASSERT_TRUE(PrepareComputeField(rhi, device, gi));
     DeferredLightingRenderer renderer(device);
     renderer.Init();
     renderer.SetRenderScene(&scene);
@@ -738,7 +738,7 @@ protected:
 
         InitializeDevice(nullptr, 2, execution, compute, {true, true, {0, 1, 2}});
 
-        CreateHybridTestShaders(device);
+        CreateHybridTestShaders(rhi, device);
 
         RDGMetricsOptions metrics    = device->GetRDGMetrics().GetOptions();
 
@@ -765,7 +765,7 @@ TEST_P(RadianceHistoryTest, PublishesPairedCachesAcrossDeclineResizeResetAndIdle
     // Field support before the first GI frame: a rejected field is not retried for the same scene.
     sceneInputs.vertices = Buffer(sizeof(asset::Vertex));
     ownedBuffers.push_back(sceneInputs.vertices);
-    EnableDistanceFieldTestDevice(device);
+    EnableDistanceFieldTestDevice(rhi, device);
 
     sceneInputs.camera.projViewMatrix = Mat4(1);
 
@@ -783,7 +783,7 @@ TEST_P(RadianceHistoryTest, PublishesPairedCachesAcrossDeclineResizeResetAndIdle
 
     RenderScene scene(device, data);
 
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
 
     volumes.Init();
 
@@ -852,7 +852,7 @@ TEST_P(RadianceHistoryTest, PublishesPairedCachesAcrossDeclineResizeResetAndIdle
 
         sceneInputs.vertices = Buffer(sizeof(asset::Vertex));
         ownedBuffers.push_back(sceneInputs.vertices);
-        ASSERT_TRUE(PrepareComputeField(device, gi));
+        ASSERT_TRUE(PrepareComputeField(rhi, device, gi));
 
         RenderGraph& graph = *device->GetCurrentFrameRDG();
 

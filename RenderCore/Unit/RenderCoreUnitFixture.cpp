@@ -5,7 +5,7 @@ namespace zen::test::rc_unit
 std::unordered_map<std::string, asset::TextureInfo> textureFiles;
 SceneInputs                                         sceneInputs;
 
-void RegisterReflectedShader(NameID name, RHIShaderCreateInfo info)
+void RegisterReflectedShader(TestRHI& rhi, NameID name, RHIShaderCreateInfo info)
 {
     if (!info.spirv && !info.stageFlags.IsEmpty())
     {
@@ -19,7 +19,7 @@ void RegisterReflectedShader(NameID name, RHIShaderCreateInfo info)
             }
         }
     }
-    reflectedShaderInfos[name] = std::move(info);
+    rhi.reflectedShaderInfos[name] = std::move(info);
 }
 
 ShaderProgram* CreateTestShaderProgram(RenderDevice* device, NameID name)
@@ -45,15 +45,11 @@ void RenderCoreTest::InitializeDevice(RHIViewport*              viewport,
                                       RHIRayQueryCapabilities   rayQuery,
                                       RHIRayTracingCapabilities rayTracing)
 {
-    destroyed.clear();
-
-    reflectedShaderInfos.clear();
-
     textureFiles.clear();
 
     sceneInputs                      = {};
 
-    rhi                              = ZEN_NEW() TestRHI();
+    rhi                              = ZEN_NEW() TestRHI(destroyed);
 
     rhi->submissionQueueCapabilities = queues;
 
@@ -82,8 +78,6 @@ void RenderCoreTest::TearDown()
     device->Destroy();
 
     ZEN_DELETE(device);
-
-    reflectedShaderInfos.clear();
 }
 
 TestBuffer* RenderCoreTest::Buffer(uint32_t size)

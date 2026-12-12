@@ -31,7 +31,7 @@ static void AddLifetimeEnvironment(sg::Scene& scene)
     scene.GetAssetData().imageBasedLights.push_back(std::move(light));
 }
 
-static void PrepareLifetimeSkybox(RenderDevice* device)
+static void PrepareLifetimeSkybox(TestRHI* rhi, RenderDevice* device)
 {
     for (const std::array<const char*, 3>& shader :
          {std::array<const char*, 3>{"SkyboxRenderSP", "SceneRenderer/deferred.vert.spv", "Environment/skybox.frag.spv"},
@@ -45,7 +45,7 @@ static void PrepareLifetimeSkybox(RenderDevice* device)
 
         info.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = shader[2];
 
-        RegisterReflectedShader(shader[0], info);
+        RegisterReflectedShader(*rhi, shader[0], info);
 
         CreateTestShaderProgram(device, shader[0]);
     }
@@ -55,7 +55,7 @@ static void PrepareLifetimeSkybox(RenderDevice* device)
 
 TEST_F(RenderCoreEnvironmentTest, BC6HEnvironmentUploadsAuthoredCubeBlocksAndKeepsFloatIrradiance)
 {
-    PrepareLifetimeSkybox(device);
+    PrepareLifetimeSkybox(rhi, device);
     sg::Scene source;
     AddLifetimeEnvironment(source);
     sg::ImageBasedLightAsset& light = source.GetAssetData().imageBasedLights[0];
@@ -602,7 +602,7 @@ TEST_F(RenderCoreTest, ProductionSceneDestroyAcceptsPartiallyInitializedAndEmpty
 
 TEST_F(RenderCoreEnvironmentTest, EnvironmentCancellationPreservesNewSceneAndClearsRejectedWork)
 {
-    PrepareLifetimeSkybox(device);
+    PrepareLifetimeSkybox(rhi, device);
 
     viewport.color = Texture();
 

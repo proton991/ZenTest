@@ -1,6 +1,6 @@
 namespace
 {
-ShaderProgram* CreateTracingTestProgram(RenderDevice* device, NameID name)
+ShaderProgram* CreateTracingTestProgram(TestRHI* rhi, RenderDevice* device, NameID name)
 {
     RHIShaderCreateInfo info;
     info.spirv = MakeRefCountPtr<RHIShaderGroupSPIRV>();
@@ -9,7 +9,7 @@ ShaderProgram* CreateTracingTestProgram(RenderDevice* device, NameID name)
     {
         info.spirv->AppendOwnedStageSPIRV(stage, {1});
     }
-    RegisterReflectedShader(name, info);
+    RegisterReflectedShader(*rhi, name, info);
     return CreateTestShaderProgram(device, name);
 }
 
@@ -49,7 +49,7 @@ protected:
 
 TEST_F(RenderCoreTest, RayTracingCacheKeysIncludeOrderedGroupsRecursionAndShaderIdentity)
 {
-    ShaderProgram*                  program = CreateTracingTestProgram(device, "rt_cache");
+    ShaderProgram*                  program = CreateTracingTestProgram(rhi, device, "rt_cache");
     RHIRayTracingPipelineCreateInfo info;
     info.pShader                                      = program->GetShader();
     const HeapVector<RHIRayTracingShaderGroup> groups = TracingTestGroups();
@@ -86,7 +86,7 @@ TEST_F(RenderCoreTest, RayTracingCacheKeysIncludeOrderedGroupsRecursionAndShader
 
 TEST_P(RDGRayTracingTest, RayTracingUsesReflectedStagesAsyncQueuesAndIndependentLaunches)
 {
-    ShaderProgram* program = CreateTracingTestProgram(device, "rt_graph");
+    ShaderProgram* program = CreateTracingTestProgram(rhi, device, "rt_graph");
     TestShader*    shader  = static_cast<TestShader*>(program->GetShader());
     shader->SetDescriptorStages("read_buffer", RHIShaderStageFlagBits::eRayGeneration);
     shader->SetDescriptorStages("write_buffer", RHIShaderStageFlagBits::eClosestHit);

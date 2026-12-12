@@ -75,7 +75,7 @@ TEST_F(RenderCoreTest, ShadowResolutionPreflightAccountsForRetiredMapsWithoutMut
 
     EXPECT_EQ(rhi->submissionWaits.size(), submissionWaits);
 
-    EXPECT_EQ(destroyed.count(mapsId), 0u);
+    EXPECT_FALSE(destroyed.contains(mapsId));
 
     shadows.Destroy();
 
@@ -138,13 +138,13 @@ TEST_F(RenderCoreTest, SceneShadowsCacheStaticFacesAndInvalidateAfterLightOrHand
     shader.stageFlags.SetFlags(RHIShaderStageFlagBits::eVertex, RHIShaderStageFlagBits::eFragment);
     shader.spirvFileName[ToUnderlying(RHIShaderStage::eVertex)]   = "ShadowMapping/scene_shadow.vert.spv";
     shader.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = "ShadowMapping/scene_shadow.frag.spv";
-    RegisterReflectedShader("SceneShadowSP", shader);
+    RegisterReflectedShader(*rhi, "SceneShadowSP", shader);
     CreateTestShaderProgram(device, "SceneShadowSP");
     CreateTestShaderProgram(device, "intent");
     RHIShaderCreateInfo reduction;
     reduction.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
     reduction.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "ShadowMapping/scene_shadow_max_depth.comp.spv";
-    RegisterReflectedShader("SceneShadowMaxDepthSP", reduction);
+    RegisterReflectedShader(*rhi, "SceneShadowMaxDepthSP", reduction);
     CreateTestShaderProgram(device, "SceneShadowMaxDepthSP");
     sceneInputs.vertices  = Buffer(128);
     sceneInputs.indices   = Buffer();
@@ -236,13 +236,13 @@ TEST_F(RenderCoreTest, SceneShadowsCullDrawsAndInvalidateOnlyFacesTouchedByChang
     shader.stageFlags.SetFlags(RHIShaderStageFlagBits::eVertex, RHIShaderStageFlagBits::eFragment);
     shader.spirvFileName[ToUnderlying(RHIShaderStage::eVertex)]   = "ShadowMapping/scene_shadow.vert.spv";
     shader.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = "ShadowMapping/scene_shadow.frag.spv";
-    RegisterReflectedShader("SceneShadowSP", shader);
+    RegisterReflectedShader(*rhi, "SceneShadowSP", shader);
     CreateTestShaderProgram(device, "SceneShadowSP");
     CreateTestShaderProgram(device, "intent");
     RHIShaderCreateInfo reduction;
     reduction.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
     reduction.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "ShadowMapping/scene_shadow_max_depth.comp.spv";
-    RegisterReflectedShader("SceneShadowMaxDepthSP", reduction);
+    RegisterReflectedShader(*rhi, "SceneShadowMaxDepthSP", reduction);
     CreateTestShaderProgram(device, "SceneShadowMaxDepthSP");
     sceneInputs.vertices  = Buffer(512);
     sceneInputs.indices   = Buffer();

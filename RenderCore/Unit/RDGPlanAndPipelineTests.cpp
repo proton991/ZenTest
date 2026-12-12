@@ -1016,11 +1016,7 @@ TEST_F(RenderCoreTest, RecordedBufferClearPreservesWideRangeAndWholeSize)
 
     RHICommandListPtr commands(RHICommandList::Create(rhi->GetCommandContext(RHICommandContextType::eGraphics)));
 
-    RHIBufferCreateInfo info{};
-
-    info.size             = 16;
-
-    TestBuffer* buffer    = ZEN_NEW() TestBuffer(info);
+    TestBuffer* buffer    = Buffer(16);
 
     const uint64_t offset = (uint64_t(1) << 32) + 16;
 

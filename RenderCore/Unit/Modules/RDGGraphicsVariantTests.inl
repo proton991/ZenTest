@@ -135,7 +135,7 @@ TEST_F(RenderCoreTest, ForwardBlendDrawsTrianglesUntilADeclinedSortedUploadSucce
         info.stageFlags.SetFlags(RHIShaderStageFlagBits::eVertex, RHIShaderStageFlagBits::eFragment);
         info.spirvFileName[ToUnderlying(RHIShaderStage::eVertex)]   = files[1];
         info.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = files[2];
-        RegisterReflectedShader(files[0], info);
+        RegisterReflectedShader(*rhi, files[0], info);
         CreateTestShaderProgram(device, files[0]);
     }
     TestViewport            viewport;
@@ -220,7 +220,7 @@ TEST_F(RenderCoreTest, GBufferGroupsOpaqueMaskedAndMirroredDrawsWithoutChangingF
         info.stageFlags.SetFlags(RHIShaderStageFlagBits::eVertex, RHIShaderStageFlagBits::eFragment);
         info.spirvFileName[ToUnderlying(RHIShaderStage::eVertex)]   = "SceneRenderer/offscreen.vert.spv";
         info.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = files[1];
-        RegisterReflectedShader(files[0], info);
+        RegisterReflectedShader(*rhi, files[0], info);
         CreateTestShaderProgram(device, files[0]);
     }
     TestViewport            viewport;

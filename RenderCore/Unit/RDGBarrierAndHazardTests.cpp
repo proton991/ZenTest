@@ -3427,10 +3427,10 @@ TEST_F(RenderCoreTest, ReflectedVoxelDrawReadsKeepInitializationAndSkipSteadyBar
 
     drawInfo.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = "VoxelGI/voxel_vis.frag.spv";
 
-    RegisterReflectedShader("reflected_pre_draw", std::move(preDrawInfo));
+    RegisterReflectedShader(*rhi, "reflected_pre_draw", std::move(preDrawInfo));
     CreateTestShaderProgram(device, "reflected_pre_draw");
 
-    RegisterReflectedShader("reflected_draw", std::move(drawInfo));
+    RegisterReflectedShader(*rhi, "reflected_draw", std::move(drawInfo));
     CreateTestShaderProgram(device, "reflected_draw");
 
     RDGMetrics& metrics         = device->GetRDGMetrics();

@@ -39,7 +39,7 @@ TEST_F(RenderCoreTest, VoxelDrawRecordsIncludeBlendAndTransmissionWithoutChangin
 
 TEST_F(RenderCoreTest, VoxelRevisionPublishesOnlyAfterSuccessfulHandoff)
 {
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
     volumes.Init();
     RenderGraph graph("voxel_revision_publication");
     ASSERT_TRUE(graph.Begin());
@@ -64,7 +64,7 @@ TEST_F(RenderCoreTest, VoxelRevisionPublishesOnlyAfterSuccessfulHandoff)
 
 TEST_F(RenderCoreTest, VoxelOutputsAllocateLazily)
 {
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM, false, 64);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM, false, 64);
     EXPECT_FALSE(volumes.IsReady());
     EXPECT_EQ(volumes.GetVoxelTextures().pOwner, nullptr);
     ASSERT_TRUE(volumes.EnsureReady());
@@ -81,7 +81,7 @@ TEST_F(RenderCoreTest, VoxelClassOwnersStackSurfaceClassesUpToTheLightCacheResol
     for (uint32_t dimension : {8u, 256u})
     {
         SCOPED_TRACE(dimension);
-        TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM, true, dimension);
+        TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM, true, dimension);
         volumes.Init();
         RHITexture* classOwner = volumes.GetVoxelTextures().pClassOwner;
         ASSERT_NE(classOwner, nullptr);
@@ -93,7 +93,7 @@ TEST_F(RenderCoreTest, VoxelClassOwnersStackSurfaceClassesUpToTheLightCacheResol
         volumes.Destroy();
     }
     // Albedo-only producers bind a placeholder and elect no class owners.
-    TestVoxelVolumes visualization(device, DataFormat::eR8G8B8A8UNORM, false, 64);
+    TestVoxelVolumes visualization(*rhi, device, DataFormat::eR8G8B8A8UNORM, false, 64);
     ASSERT_TRUE(visualization.EnsureReady());
     EXPECT_EQ(visualization.GetVoxelTextures().pClassOwner, nullptr);
     visualization.Destroy();
@@ -105,7 +105,7 @@ TEST_F(RenderCoreTest, VoxelGIFailedSurfaceAllocationStaysLatchedUntilReplacemen
     {
         SCOPED_TRACE(failure);
 
-        TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM, false, 64);
+        TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM, false, 64);
 
         EXPECT_FALSE(volumes.HasFailedInitialization());
 
@@ -131,7 +131,7 @@ TEST_F(RenderCoreTest, VoxelGIFailedSurfaceAllocationStaysLatchedUntilReplacemen
             EXPECT_TRUE(destroyed.contains(rhi->createdTextureIds[i]));
         }
 
-        TestVoxelVolumes replacement(device, DataFormat::eR8G8B8A8UNORM, false, 64);
+        TestVoxelVolumes replacement(*rhi, device, DataFormat::eR8G8B8A8UNORM, false, 64);
 
         ASSERT_TRUE(replacement.EnsureReady());
         EXPECT_FALSE(replacement.HasFailedInitialization());
@@ -149,7 +149,7 @@ TEST_F(RenderCoreTest, EmptyVoxelInputClearsAllSurfaceOutputsWithoutSceneBinding
     RenderScene scene(device, data);
     EXPECT_EQ(scene.GetVoxelTriangleBuffer(), nullptr);
     EXPECT_EQ(scene.GetVoxelTriangleCount(), 0u);
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM, true);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM, true);
     volumes.Init();
     volumes.SetRenderScene(&scene);
     RenderGraph* graph = device->GetCurrentFrameRDG();
@@ -175,7 +175,7 @@ TEST_F(RenderCoreTest, AveragedReflectanceClearsAndRetriesWithoutPublishingFaile
     SceneData data{};
     data.pScene = &source;
     RenderScene      scene(device, data);
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM, true, 64);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM, true, 64);
     volumes.Init();
     volumes.EnableAveragedReflectanceForTest();
     volumes.SetRenderScene(&scene);
@@ -210,7 +210,7 @@ TEST_F(RenderCoreTest, VoxelGIFailedAllocationsPreserveVisualizationAndAllowRetr
     for (uint32_t failure = 1; failure <= 4; ++failure)
     {
         SCOPED_TRACE(failure);
-        TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+        TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
         volumes.Init();
         RHITexture*     albedo = volumes.GetVoxelTextures().pAlbedo;
         VoxelGIRenderer gi(device, &volumes);
@@ -241,7 +241,7 @@ TEST_F(RenderCoreTest, VoxelGIFailedMipViewsCanRetryWithoutDuplicatingAlbedoView
     for (uint32_t failure = 1; failure <= 9; ++failure)
     {
         SCOPED_TRACE(failure);
-        TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+        TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
         volumes.Init();
         VoxelGIRenderer gi(device, &volumes);
         rhi->failTextureViewCreationAt = rhi->textureViewCreations + failure;
@@ -276,7 +276,7 @@ TEST_F(RenderCoreTest, VoxelGISettingsInvalidateOnlyDependentPasses)
         RHIShaderCreateInfo info;
         info.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
         info.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = shader[1];
-        RegisterReflectedShader(shader[0], info);
+        RegisterReflectedShader(*rhi, shader[0], info);
         CreateTestShaderProgram(device, shader[0]);
     }
     CreateTestShaderProgram(device, "intent");
@@ -292,7 +292,7 @@ TEST_F(RenderCoreTest, VoxelGISettingsInvalidateOnlyDependentPasses)
     SceneData data{};
     data.pScene = &source;
     RenderScene      scene(device, data);
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
     volumes.Init();
     volumes.SetRenderScene(&scene);
     VoxelGIRenderer gi(device, &volumes);
@@ -426,7 +426,7 @@ bool BuildPreparedRayQueryGraph(VoxelGIRenderer& gi)
 // Field construction programs on this fake device, which reports desktop compute limits. The scene
 // needs whole vertex records and node, material and UV buffers to snapshot. Scenes here have
 // no triangles, so their field publishes once its clearing submission retires.
-void EnableDistanceFieldTestDevice(RenderDevice* device)
+void EnableDistanceFieldTestDevice(TestRHI* rhi, RenderDevice* device)
 {
     const char* const programs[][2] = {{"DistanceFieldSnapshotSP", "distance_field_snapshot"},
                                        {"DistanceFieldSnapshotVerticesSP", "distance_field_snapshot_vertices"},
@@ -450,7 +450,7 @@ void EnableDistanceFieldTestDevice(RenderDevice* device)
             RHIShaderCreateInfo shader;
             shader.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
             shader.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = std::string("VoxelGI/") + program[1] + ".comp.spv";
-            RegisterReflectedShader(program[0], shader);
+            RegisterReflectedShader(*rhi, program[0], shader);
             CreateTestShaderProgram(device, program[0]);
         }
     }
@@ -474,7 +474,7 @@ TEST_F(RenderCoreTest, DistanceFieldDerivedCapacitiesFitNativeAllocationBudget)
         sceneInputs.shadowCasters.push_back({sg::AABB(Vec3(-1), Vec3(1)), 1});
         sceneInputs.triangleRanges.push_back({instance * 100, 100, GI_STATIC, Vec4(0)});
     }
-    EnableDistanceFieldTestDevice(device);
+    EnableDistanceFieldTestDevice(rhi, device);
     sg::Scene source;
     source.GetAABB() = sg::AABB(Vec3(-1), Vec3(1));
     SceneData data{};
@@ -551,7 +551,7 @@ TEST_F(RenderCoreTest, DistanceFieldSuspendDropsAnUnfinishedBuildAndFreesItsScra
     sceneInputs.uv        = Buffer();
     sceneInputs.shadowCasters.push_back({sg::AABB(Vec3(-1), Vec3(1)), 1});
     sceneInputs.triangleRanges.push_back({0, 100, GI_STATIC, Vec4(0)});
-    EnableDistanceFieldTestDevice(device);
+    EnableDistanceFieldTestDevice(rhi, device);
     sg::Scene source;
     source.GetAABB() = sg::AABB(Vec3(-1), Vec3(1));
     SceneData data{};
@@ -629,9 +629,9 @@ bool BuildRayQueryFrame(RenderDevice* device, VoxelGIRenderer& gi)
 }
 
 // Visibility-only frames until the scene's field is published and Compute GI traces it.
-bool PrepareComputeField(RenderDevice* device, VoxelGIRenderer& gi)
+bool PrepareComputeField(TestRHI* rhi, RenderDevice* device, VoxelGIRenderer& gi)
 {
-    EnableDistanceFieldTestDevice(device);
+    EnableDistanceFieldTestDevice(rhi, device);
     for (uint32_t frame = 0; frame < 32 && !gi.UsesFieldTraversal(); ++frame)
     {
         BuildRayQueryFrame(device, gi);
@@ -646,12 +646,12 @@ TEST_F(RenderCoreTest, VoxelGIFieldAtlasCanAddressEverySupportedCell)
     sceneInputs.nodes     = Buffer();
     sceneInputs.materials = Buffer();
     sceneInputs.uv        = Buffer();
-    EnableDistanceFieldTestDevice(device);
+    EnableDistanceFieldTestDevice(rhi, device);
     sg::Scene source;
     SceneData data{};
     data.pScene = &source;
     RenderScene      scene(device, data);
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
     volumes.Init();
     volumes.SetRenderScene(&scene);
     VoxelGIRenderer gi(device, &volumes);
@@ -665,7 +665,7 @@ TEST_F(RenderCoreTest, VoxelGIFieldAtlasCanAddressEverySupportedCell)
         settings.rayProvider     = VoxelGISettings::RayProvider::Voxel;
         ASSERT_TRUE(gi.SetSettings(settings));
         BuildRayQueryFrame(device, gi);
-        ASSERT_TRUE(PrepareComputeField(device, gi));
+        ASSERT_TRUE(PrepareComputeField(rhi, device, gi));
         const DistanceFieldScene* field = gi.GetDistanceField();
         ASSERT_NE(field, nullptr);
         const DistanceFieldSceneUniform& uniform = field->GetUniform();
@@ -715,14 +715,14 @@ TEST_F(RenderCoreTest, AutomaticTierFallsBackFromHardwareToCompute)
     sceneInputs.nodes     = Buffer();
     sceneInputs.materials = Buffer();
     sceneInputs.uv        = Buffer();
-    EnableDistanceFieldTestDevice(device);
+    EnableDistanceFieldTestDevice(rhi, device);
     rhi->info.rayQuery = {true, true, true, true, true, 256, 1024, 1024, 1024};
     sg::Scene source;
     source.GetAABB() = sg::AABB(Vec3(-1), Vec3(1));
     SceneData data{};
     data.pScene = &source;
     RenderScene      scene(device, data);
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
     volumes.Init();
     volumes.SetRenderScene(&scene);
     VoxelGIRenderer gi(device, &volumes);
@@ -830,14 +830,14 @@ TEST_F(RenderCoreTest, ComputeFieldPreparationDoesNotBorrowHardware)
     sceneInputs.nodes     = Buffer();
     sceneInputs.materials = Buffer();
     sceneInputs.uv        = Buffer();
-    EnableDistanceFieldTestDevice(device);
+    EnableDistanceFieldTestDevice(rhi, device);
     rhi->info.rayQuery = {true, true, true, true, true, 256, 1024, 1024, 1024};
     sg::Scene source;
     source.GetAABB() = sg::AABB(Vec3(-1), Vec3(1));
     SceneData data{};
     data.pScene = &source;
     RenderScene      scene(device, data);
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
     volumes.Init();
     volumes.SetRenderScene(&scene);
     VoxelGIRenderer gi(device, &volumes);

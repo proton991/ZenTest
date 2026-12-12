@@ -118,30 +118,22 @@ add_dependencies(AssetUploadGPUTest SpvShaders AssetUploadGPUTestShaders)
 add_test(NAME AssetUploadGPUTest COMMAND AssetUploadGPUTest)
 set_tests_properties(AssetUploadGPUTest PROPERTIES LABELS "gpu;vulkan" TIMEOUT 180)
 
-if(NOT ZEN_RHI_USE_INSTALLED)
-    add_executable(PresentationAndBindlessGPUTest
-        "${ZEN_RHI_SOURCE_DIR}/tests/VulkanValidationProbe.cpp"
-        GPU/Presentation/VulkanPresentationReviewTests.cpp
-        GPU/Presentation/RHIWindowThreadingTests.cpp
-        GPU/Presentation/VulkanPipelineIntegrationTests.cpp
-        GPU/Presentation/BindlessSceneCapacityIntegrationTests.cpp
-    )
-    target_include_directories(PresentationAndBindlessGPUTest PRIVATE
-        "${ZEN_RHI_SOURCE_DIR}/src"
-        "${ZEN_RHI_SOURCE_DIR}/tests"
-        "${ZEN_ENGINE_SOURCE_DIR}/ZenCore/Source"
-        "${CMAKE_CURRENT_SOURCE_DIR}/GPU/Presentation"
-    )
-    target_link_libraries(PresentationAndBindlessGPUTest PRIVATE
-        ZenCore
-        ZenVulkanTestMain
-        ZenRHI::TestSupport
-        ZenWindowBackendInternal
-    )
-    target_compile_definitions(PresentationAndBindlessGPUTest PRIVATE
-        ZENRHI_TEST_SHADER_DIR="${ZEN_ENGINE_SOURCE_DIR}/Data/SpvShaders/"
-    )
-    add_dependencies(PresentationAndBindlessGPUTest SpvShaders)
-    add_test(NAME PresentationAndBindlessGPUTest COMMAND PresentationAndBindlessGPUTest)
-    set_tests_properties(PresentationAndBindlessGPUTest PROPERTIES LABELS "gpu;vulkan" TIMEOUT 180)
-endif()
+add_executable(PresentationAndBindlessGPUTest
+    GPU/Presentation/VulkanPresentationReviewTests.cpp
+    GPU/Presentation/RHIWindowThreadingTests.cpp
+    GPU/Presentation/VulkanPipelineIntegrationTests.cpp
+    GPU/Presentation/BindlessSceneCapacityIntegrationTests.cpp
+)
+target_include_directories(PresentationAndBindlessGPUTest PRIVATE
+    "${ZEN_ENGINE_SOURCE_DIR}/ZenCore/Source"
+    "${CMAKE_CURRENT_SOURCE_DIR}/GPU/Presentation"
+)
+target_link_libraries(PresentationAndBindlessGPUTest PRIVATE
+    ZenCore
+    ZenVulkanTestMain
+    ZenRHI::TestSupport
+    ZenWindowBackendInternal
+)
+add_dependencies(PresentationAndBindlessGPUTest SpvShaders)
+add_test(NAME PresentationAndBindlessGPUTest COMMAND PresentationAndBindlessGPUTest)
+set_tests_properties(PresentationAndBindlessGPUTest PROPERTIES LABELS "gpu;vulkan" TIMEOUT 180)

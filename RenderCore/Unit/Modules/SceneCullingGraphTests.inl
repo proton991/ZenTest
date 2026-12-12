@@ -1,4 +1,4 @@
-void RegisterSceneCullingGraphShaders(RenderDevice* device)
+void RegisterSceneCullingGraphShaders(TestRHI* rhi, RenderDevice* device)
 {
     const char* files[][3] = {
         {"GBufferSP", "SceneRenderer/offscreen.vert.spv", "SceneRenderer/offscreen.frag.spv"},
@@ -11,13 +11,13 @@ void RegisterSceneCullingGraphShaders(RenderDevice* device)
         info.stageFlags.SetFlags(RHIShaderStageFlagBits::eVertex, RHIShaderStageFlagBits::eFragment);
         info.spirvFileName[ToUnderlying(RHIShaderStage::eVertex)]   = entry[1];
         info.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = entry[2];
-        RegisterReflectedShader(entry[0], info);
+        RegisterReflectedShader(*rhi, entry[0], info);
         CreateTestShaderProgram(device, entry[0]);
     }
     RHIShaderCreateInfo compute;
     compute.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
     compute.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "SceneRenderer/frustum_cull.comp.spv";
-    RegisterReflectedShader("SceneFrustumCullSP", compute);
+    RegisterReflectedShader(*rhi, "SceneFrustumCullSP", compute);
     CreateTestShaderProgram(device, "SceneFrustumCullSP");
 }
 
@@ -45,7 +45,7 @@ uint32_t CountSceneDrawUploads(const TestContext& context, size_t begin)
 
 TEST_F(RenderCoreTest, CulledGBufferGraphBatchesShrinkAcrossFramesAndReuseUnchangedUploads)
 {
-    RegisterSceneCullingGraphShaders(device);
+    RegisterSceneCullingGraphShaders(rhi, device);
     EnableSceneCullingGraphCapabilities(rhi->info);
     rhi->info.maxComputeWorkGroupCount = {1, 1, 1};
     TestViewport            viewport;
@@ -147,7 +147,7 @@ TEST_F(RenderCoreTest, CulledGBufferGraphBatchesShrinkAcrossFramesAndReuseUnchan
 
 TEST_F(RenderCoreTest, CulledGBufferGraphReportsCapabilityLimitAndDisabledFallbacks)
 {
-    RegisterSceneCullingGraphShaders(device);
+    RegisterSceneCullingGraphShaders(rhi, device);
     EnableSceneCullingGraphCapabilities(rhi->info);
     TestViewport            viewport;
     HeapVector<RHIBuffer*>  buffers;
@@ -279,7 +279,7 @@ RDGGraphicsPassDesc SceneCullMaterialGraphPass(const RenderScene& scene, RHISamp
 
 TEST_F(RenderCoreTest, CulledGBufferMaterialBatchesPreserveDrawRecordsAndOrderedRuns)
 {
-    RegisterSceneCullingGraphShaders(device);
+    RegisterSceneCullingGraphShaders(rhi, device);
     EnableSceneCullingGraphCapabilities(rhi->info);
     TestViewport            viewport;
     HeapVector<RHIBuffer*>  buffers;

@@ -1,4 +1,5 @@
 #include "RenderCoreUnitFixture.h"
+#include "ZenRHI/TestSupport/RHIMessageWindow.h"
 #include "AssetLib/SurfaceGeometry.h"
 
 TEST_F(RenderCoreTest, ShaderReplacementInvalidatesRecordedAndCompiledGraphs)
@@ -592,7 +593,7 @@ TEST_F(RenderCoreTest, TextureClearsRequireGraphicsCapability)
 
 TEST_F(RenderCoreTest, VoxelOwnersResetBeforeFirstAndRequestedVoxelizations)
 {
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM, true);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM, true);
 
     volumes.Init();
 
@@ -655,7 +656,7 @@ TEST_F(RenderCoreTest, LightingCaptureRejectsInvalidTargetsAndRetriesWithoutCopy
 
         shader.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = files[2];
 
-        RegisterReflectedShader(files[0], shader);
+        RegisterReflectedShader(*rhi, files[0], shader);
 
         CreateTestShaderProgram(device, files[0]);
     }
@@ -666,7 +667,7 @@ TEST_F(RenderCoreTest, LightingCaptureRejectsInvalidTargetsAndRetriesWithoutCopy
 
     clear.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "SceneRenderer/clear_lighting_capture.comp.spv";
 
-    RegisterReflectedShader("ClearLightingCaptureSP", clear);
+    RegisterReflectedShader(*rhi, "ClearLightingCaptureSP", clear);
 
     CreateTestShaderProgram(device, "ClearLightingCaptureSP");
 
@@ -801,7 +802,7 @@ TEST_F(RenderCoreTest, RenderersRebuildCurrentBindingsTargetsAndSnapshotDrawData
 
         info.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = shaderFiles[2];
 
-        RegisterReflectedShader(shaderFiles[0], info);
+        RegisterReflectedShader(*rhi, shaderFiles[0], info);
 
         CreateTestShaderProgram(device, shaderFiles[0]);
     }
@@ -1139,7 +1140,7 @@ TEST_F(RenderCoreTest, GBufferFollowsTheSuppliedViewAndIsNotDeclaredWhileSuspend
 
     shader.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = "SceneRenderer/offscreen.frag.spv";
 
-    RegisterReflectedShader("GBufferSP", shader);
+    RegisterReflectedShader(*rhi, "GBufferSP", shader);
 
     CreateTestShaderProgram(device, "GBufferSP");
 
@@ -1243,7 +1244,7 @@ TEST_F(RenderCoreTest, VoxelRadianceResourcesAreAllocatedOnlyOnDemand)
 {
     const uint32_t before = rhi->textureCreations;
 
-    TestVoxelVolumes volumes(device, DataFormat::eR8G8B8A8UNORM);
+    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
 
     volumes.Init();
 
