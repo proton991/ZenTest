@@ -60,13 +60,29 @@ std::string CaptureLiveScenePasses(RenderDevice&     device,
         {
             EXPECT_EQ(node.instanceLabel.ToString(), "GBuffer");
         }
-        else if (node.name == "HybridTrace" || node.name == "ScreenProbeGather")
+        else if (node.name == "HybridTrace")
         {
-            EXPECT_EQ(node.instanceLabel.ToString(), "GI") << node.name.ToString();
+            EXPECT_EQ(node.instanceLabel.ToString(), "PixelGather");
+        }
+        else if (node.name == "ScreenProbeGather")
+        {
+            EXPECT_EQ(node.instanceLabel.ToString(), "ScreenProbeGather");
+        }
+        else if (node.name == "ScreenProbePlacement")
+        {
+            EXPECT_EQ(node.instanceLabel.ToString(), "ScreenProbe");
+        }
+        else if (node.name == "GlossyTraceHits")
+        {
+            EXPECT_EQ(node.instanceLabel.ToString(), "GlossyReflections");
+        }
+        else if (node.name == "WorldCacheResolve")
+        {
+            EXPECT_EQ(node.instanceLabel.ToString(), "WorldRadianceCache");
         }
         else if (node.name == "ForwardToneMap")
         {
-            EXPECT_EQ(node.instanceLabel.ToString(), "Forward");
+            EXPECT_EQ(node.instanceLabel.ToString(), "ToneMapping");
         }
         passes += (passes.empty() ? "" : ", ") + node.name.ToString();
         queues += node.name.ToString() + "@" + RHIQueueName(node.plannedQueue) + " ";
@@ -353,5 +369,24 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                 EXPECT_NE(hybrid->GetWorldCacheCapacity(), 0u);
             }
         }
+
+        // A shadow inspection skips scene culling and lighting. Its submission
+        // must not advance or invalidate the previous view's hybrid history.
+        const HybridGIRenderer* previous = server.RequestDeferredLightingRenderer()->GetHybridGI();
+        ASSERT_NE(previous, nullptr);
+        ASSERT_TRUE(previous->IsHistoryValid());
+        const uint32_t frame      = previous->GetFrame();
+        RenderView     inspection = view;
+        ++inspection.historyId;
+        DebugSelection shadow{DebugOutput::eShadow};
+        shadow.lightId = lightId;
+        server.SetRenderingSelection(RenderAlgorithm::eVoxelGI, shadow);
+        ASSERT_EQ(server.DispatchRenderWorkloads(inspection), RenderFrameResult::eSubmitted);
+        EXPECT_TRUE(server.GetDebugOutputDescription().available) << server.GetDebugOutputDescription().reason;
+        device->WaitForPreviousFrames();
+        device->NextFrame();
+        EXPECT_TRUE(previous->IsHistoryValid());
+        EXPECT_EQ(previous->GetFrame(), frame);
+        server.SetRenderingSelection(RenderAlgorithm::eVoxelGI, {});
     }
 }

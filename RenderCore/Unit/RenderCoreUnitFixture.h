@@ -19,6 +19,7 @@
 #include "Graphics/RenderCore/V2/Renderer/HybridGIRenderer.h"
 #include "Graphics/RenderCore/V2/Renderer/SceneShadowRenderer.h"
 #include "Graphics/RenderCore/V2/Renderer/DeferredLightingRenderer.h"
+#include "Graphics/RenderCore/V2/Renderer/GBuffer.h"
 #include "Graphics/RenderCore/V2/Renderer/SkyboxRenderer.h"
 #include "Graphics/RenderCore/V2/RenderConfig.h"
 #include "Graphics/Shared/LightingCapture.h"
@@ -296,6 +297,17 @@ class RenderCoreTest : public testing::Test
 protected:
     void SetUp() override;
 
+    testing::AssertionResult RecordSkybox(RenderGraph&      graph,
+                                          SkyboxRenderer&   skybox,
+                                          RenderScene&      scene,
+                                          const RenderView& view);
+    GBufferTextures          RecordGBuffer(RenderGraph&              graph,
+                                           DeferredLightingRenderer& renderer,
+                                           RenderScene&              scene,
+                                           const RenderView&         view,
+                                           bool                      hybrid = false);
+    void RecordPBR(RenderGraph& graph, DeferredLightingRenderer& renderer, RenderScene& scene, const RenderView& view);
+
     void InitializeDevice(RHIViewport*              viewport,
                           uint32_t                  frameCount  = 2,
                           RHIExecutionMode          mode        = RHIExecutionMode::eInline,
@@ -410,9 +422,9 @@ public:
         return BeginVoxelization(graph, preference);
     }
 
-    void ResolveVolume()
+    void ResolveVolume(RenderGraph& graph)
     {
-        ResolveSurface(RDGQueuePreference::eDefault);
+        ResolveSurface(graph, RDGQueuePreference::eDefault);
     }
 
     void EnableAveragedReflectanceForTest()
@@ -435,8 +447,6 @@ public:
 private:
     TestRHI& m_backend;
     bool     m_radianceInputs;
-
-    void BuildRenderGraph(const RenderView&) override {}
 };
 
 

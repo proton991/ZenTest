@@ -115,7 +115,6 @@ TEST_F(RenderCoreTest, ReSTIRHistoriesSurviveLightEditsAndFollowDeclinedModeChan
     ASSERT_TRUE(gi.SetSettings(settings));
     DeferredLightingRenderer renderer(device);
     renderer.Init();
-    renderer.SetRenderScene(&scene);
     const RenderView view = RenderView::FromViewport(viewport);
     for (uint32_t frame = 0; frame < 16; ++frame)
     {
@@ -157,11 +156,11 @@ TEST_F(RenderCoreTest, ReSTIRHistoriesSurviveLightEditsAndFollowDeclinedModeChan
                 }
             }
         }
-        renderer.BuildGBufferGraph(view, true);
-        gi.BuildRayQueryGraph();
-        gi.BuildRenderGraph();
+        const GBufferTextures surfaces = RecordGBuffer(graph, renderer, scene, view, true);
+        gi.BuildRayQueryGraph(graph);
+        VoxelRadianceFeature::Record(graph, gi);
         HybridGIRenderer* hybrid = renderer.GetHybridGI();
-        ASSERT_TRUE(hybrid->BuildRenderGraph(view, gi));
+        ASSERT_TRUE(RecordHybridGI(graph, view, gi, *hybrid, surfaces));
         const uint32_t divisor = settings.referenceSamples != 0 ? 1u : settings.pixelResolutionDivisor;
         EXPECT_EQ(hybrid->GetGIExtent(), (glm::uvec2(view.width, view.height) + glm::uvec2(divisor - 1u)) / divisor);
         ASSERT_TRUE(graph.End()) << graph.GetResult().message;
@@ -244,7 +243,6 @@ TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerVie
     ASSERT_TRUE(PrepareComputeField(rhi, device, gi));
     DeferredLightingRenderer renderer(device);
     renderer.Init();
-    renderer.SetRenderScene(&scene);
     RenderView             view  = RenderView::FromViewport(viewport);
     HybridGIRenderer*      first = nullptr;
     HeapVector<RHIBuffer*> vertexGenerations;
@@ -295,7 +293,7 @@ TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerVie
         }
         if (frame == 8)
         {
-            renderer.SetRenderScene(&scene);
+            renderer.InvalidateScene();
         }
         if (frame == 9 || frame == 11)
         {
@@ -338,8 +336,8 @@ TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerVie
             vertexGenerations.push_back(sceneInputs.vertices);
             scene.PrepareBuffers();
         }
-        renderer.BuildGBufferGraph(view, true);
-        HybridGIRenderer* hybrid = renderer.GetHybridGI();
+        const GBufferTextures surfaces = RecordGBuffer(*graph, renderer, scene, view, true);
+        HybridGIRenderer*     hybrid   = renderer.GetHybridGI();
         if (frame == 15)
         {
             RHIBufferCreateInfo info;
@@ -379,12 +377,12 @@ TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerVie
         {
             EXPECT_EQ(first, hybrid);
         }
-        gi.BuildRayQueryGraph();
-        gi.BuildRenderGraph();
+        gi.BuildRayQueryGraph(*graph);
+        VoxelRadianceFeature::Record(*graph, gi);
         EXPECT_TRUE(gi.HasPreviousRadiance());
         const bool historyBeforeBuild = hybrid->IsHistoryValid();
 
-        ASSERT_TRUE(hybrid->BuildRenderGraph(view, gi));
+        ASSERT_TRUE(RecordHybridGI(*graph, view, gi, *hybrid, surfaces));
         EXPECT_EQ(hybrid->WereRayCountsRecorded(), frame >= 15);
         // Toggling reflections (frames 13 and 14) changes the denoiser's signal layout and resets history.
         const bool settingsReset =
@@ -536,8 +534,8 @@ TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerVie
         const bool render = step < 2 || step == 4;
         if (render)
         {
-            renderer.BuildGBufferGraph(view, true);
-            HybridGIRenderer* hybrid = renderer.GetHybridGI();
+            const GBufferTextures surfaces = RecordGBuffer(graph, renderer, scene, view, true);
+            HybridGIRenderer*     hybrid   = renderer.GetHybridGI();
             EXPECT_EQ(hybrid->IsHistoryValid(), step == 1);
             if (step == 4)
             {
@@ -547,9 +545,9 @@ TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerVie
             hybrid->BindReceiverInputs(receiver);
             ASSERT_EQ(receiver.bufferStorage.size(), 1u);
             EXPECT_EQ(receiver.bufferStorage[0], step == 1 ? previous : ring.GetBuffer());
-            gi.BuildRayQueryGraph();
-            gi.BuildRenderGraph();
-            ASSERT_TRUE(hybrid->BuildRenderGraph(view, gi));
+            gi.BuildRayQueryGraph(graph);
+            VoxelRadianceFeature::Record(graph, gi);
+            ASSERT_TRUE(RecordHybridGI(graph, view, gi, *hybrid, surfaces));
         }
         ASSERT_TRUE(graph.End()) << graph.GetResult().message;
         if (step != 4)
@@ -588,10 +586,10 @@ TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerVie
             }
             RenderGraph& graph = *device->GetCurrentFrameRDG();
             ASSERT_TRUE(graph.Begin());
-            renderer.BuildGBufferGraph(view, true);
-            gi.BuildRayQueryGraph();
-            gi.BuildRenderGraph();
-            ASSERT_TRUE(renderer.GetHybridGI()->BuildRenderGraph(view, gi));
+            const GBufferTextures surfaces = RecordGBuffer(graph, renderer, scene, view, true);
+            gi.BuildRayQueryGraph(graph);
+            VoxelRadianceFeature::Record(graph, gi);
+            ASSERT_TRUE(RecordHybridGI(graph, view, gi, *renderer.GetHybridGI(), surfaces));
             EXPECT_EQ(renderer.GetHybridGI()->GetGIExtent(), (glm::uvec2(view.width, view.height) + divisor - 1u) / divisor);
             ASSERT_TRUE(graph.End()) << graph.GetResult().message;
             const bool declined = step == 0 || step == 2 || step == 6;
@@ -660,10 +658,10 @@ TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerVie
         ASSERT_TRUE(gi.SetSettings(bounceSettings));
         RenderGraph& graph = *device->GetCurrentFrameRDG();
         ASSERT_TRUE(graph.Begin());
-        renderer.BuildGBufferGraph(view, true);
-        gi.BuildRayQueryGraph();
-        gi.BuildRenderGraph();
-        ASSERT_TRUE(renderer.GetHybridGI()->BuildRenderGraph(view, gi));
+        const GBufferTextures surfaces = RecordGBuffer(graph, renderer, scene, view, true);
+        gi.BuildRayQueryGraph(graph);
+        VoxelRadianceFeature::Record(graph, gi);
+        ASSERT_TRUE(RecordHybridGI(graph, view, gi, *renderer.GetHybridGI(), surfaces));
         ASSERT_TRUE(graph.End()) << graph.GetResult().message;
         const bool declined = step == 2;
         if (!declined)
@@ -802,7 +800,6 @@ TEST_P(RadianceHistoryTest, PublishesPairedCachesAcrossDeclineResizeResetAndIdle
 
     renderer.Init();
 
-    renderer.SetRenderScene(&scene);
 
     RenderView view       = RenderView::FromViewport(viewport);
 
@@ -880,18 +877,18 @@ TEST_P(RadianceHistoryTest, PublishesPairedCachesAcrossDeclineResizeResetAndIdle
             }
         }
 
-        renderer.BuildGBufferGraph(view, true);
+        const GBufferTextures surfaces = RecordGBuffer(graph, renderer, scene, view, true);
 
-        HybridGIRenderer* hybrid = renderer.GetHybridGI();
+        HybridGIRenderer* hybrid       = renderer.GetHybridGI();
 
         if (frame == 7)
         {
             hybrid->InvalidateHistory("test_reset");
         }
 
-        gi.BuildRayQueryGraph();
+        gi.BuildRayQueryGraph(graph);
 
-        gi.BuildRenderGraph();
+        VoxelRadianceFeature::Record(graph, gi);
 
         EXPECT_EQ(gi.GetRadianceTexture(), primary);
 
@@ -921,7 +918,7 @@ TEST_P(RadianceHistoryTest, PublishesPairedCachesAcrossDeclineResizeResetAndIdle
 
         EXPECT_EQ(hitPrevious, alternate);
 
-        ASSERT_TRUE(hybrid->BuildRenderGraph(view, gi));
+        ASSERT_TRUE(RecordHybridGI(graph, view, gi, *hybrid, surfaces));
 
         if (frame == 6 || frame == 7)
         {

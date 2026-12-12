@@ -901,13 +901,12 @@ TEST_F(RenderCoreEnvironmentTest, AuthoredEnvironmentKeepsRoughnessMipsAndOnlyGe
 
     RenderScene scene(device, data);
 
-    skybox->SetRenderScene(&scene);
-
-    RenderGraph& graph = *device->GetCurrentFrameRDG();
+    // Render into the caller's graph independently of the current frame.
+    RenderGraph graph(device->GetRDGContext(), "skybox_import");
 
     ASSERT_TRUE(graph.Begin());
 
-    skybox->BuildRenderGraph(RenderView::FromViewport(viewport));
+    ASSERT_TRUE(RecordSkybox(graph, *skybox, scene, RenderView::FromViewport(viewport)));
 
     ASSERT_TRUE(graph.End());
 

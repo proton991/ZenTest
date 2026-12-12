@@ -636,13 +636,11 @@ TEST_F(RenderCoreEnvironmentTest, EnvironmentCancellationPreservesNewSceneAndCle
 
     SkyboxRenderer* skybox = device->GetRendererServer()->RequestSkyboxRenderer();
 
-    skybox->SetRenderScene(&scene);
-
-    RenderGraph& graph = *device->GetCurrentFrameRDG();
+    RenderGraph& graph     = *device->GetCurrentFrameRDG();
 
     ASSERT_TRUE(graph.Begin());
 
-    skybox->BuildRenderGraph(RenderView::FromViewport(viewport));
+    ASSERT_TRUE(RecordSkybox(graph, *skybox, scene, RenderView::FromViewport(viewport)));
 
     ASSERT_TRUE(graph.End());
 
@@ -661,7 +659,7 @@ TEST_F(RenderCoreEnvironmentTest, EnvironmentCancellationPreservesNewSceneAndCle
 
     ASSERT_TRUE(graph.Begin());
 
-    skybox->BuildRenderGraph(RenderView::FromViewport(viewport));
+    ASSERT_TRUE(RecordSkybox(graph, *skybox, scene, RenderView::FromViewport(viewport)));
 
     ASSERT_TRUE(graph.End());
 
@@ -683,7 +681,7 @@ TEST_F(RenderCoreEnvironmentTest, EnvironmentCancellationPreservesNewSceneAndCle
 
     ASSERT_TRUE(graph.Begin());
 
-    skybox->BuildRenderGraph(RenderView::FromViewport(viewport));
+    ASSERT_TRUE(RecordSkybox(graph, *skybox, scene, RenderView::FromViewport(viewport)));
 
     ASSERT_TRUE(graph.End());
 
@@ -694,8 +692,6 @@ TEST_F(RenderCoreEnvironmentTest, EnvironmentCancellationPreservesNewSceneAndCle
     skybox->OnRenderGraphExecuted(RenderFrameResult::eSubmitted);
 
     ASSERT_TRUE(device->PrepareForResourceReconfiguration());
-
-    skybox->SetRenderScene(nullptr);
 
     scene.Destroy();
 

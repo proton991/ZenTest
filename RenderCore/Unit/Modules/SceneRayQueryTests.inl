@@ -6,11 +6,11 @@ TEST_F(RenderCoreTest, RayQueryRejectsUnavailableAndBudgetBeforeAllocating)
     data.pScene = &source;
     RenderScene   scene(device, data);
     SceneRayQuery queries(device);
-    EXPECT_FALSE(queries.BuildRenderGraph(scene));
+    EXPECT_FALSE(queries.BuildRenderGraph(*device->GetCurrentFrameRDG(), scene));
     EXPECT_STREQ(queries.GetReason(), "ray_query_features_disabled_or_unavailable");
     rhi->info.rayQuery         = {true, true, true, true, true, 256, 1024, 1024, 1024};
     const uint32_t allocations = rhi->bufferCreations;
-    EXPECT_FALSE(queries.BuildRenderGraph(scene, 1));
+    EXPECT_FALSE(queries.BuildRenderGraph(*device->GetCurrentFrameRDG(), scene, 1));
     EXPECT_STREQ(queries.GetReason(), "acceleration_structure_budget");
     EXPECT_EQ(rhi->bufferCreations, allocations);
     EXPECT_FALSE(queries.IsReady());
@@ -29,7 +29,7 @@ TEST_F(RenderCoreTest, RayQueryRejectedMetadataUploadDoesNotPublishASnapshot)
     SceneRayQuery queries(device);
     // Metadata allocation succeeds; its staging-buffer allocation fails.
     rhi->failBufferCreationAt = rhi->bufferCreations + 2;
-    EXPECT_FALSE(queries.BuildRenderGraph(scene));
+    EXPECT_FALSE(queries.BuildRenderGraph(*device->GetCurrentFrameRDG(), scene));
     EXPECT_FALSE(queries.IsReady());
     EXPECT_EQ(queries.GetGeneration(), 0u);
     EXPECT_STREQ(queries.GetReason(), "scene_build_preparation_failed");
@@ -49,7 +49,7 @@ TEST_F(RenderCoreTest, RayQueryFailedExecutionInvalidatesTheRecordedGeneration)
     SceneRayQuery queries(device);
     RenderGraph&  graph = *device->GetCurrentFrameRDG();
     ASSERT_TRUE(graph.Begin());
-    ASSERT_TRUE(queries.BuildRenderGraph(scene));
+    ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
     EXPECT_EQ(queries.GetGeneration(), 1u);
     ASSERT_TRUE(graph.End()) << graph.GetResult().message;
     rhi->failSubmissionAt = rhi->submissionAttempts + 1;
@@ -425,7 +425,7 @@ TEST_F(RenderCoreTest, NativeInstanceUploadsAreBudgetedUntilSubmissionRetires)
     SceneRayQuery queries(device);
     RenderGraph&  graph = *device->GetCurrentFrameRDG();
     ASSERT_TRUE(graph.Begin());
-    ASSERT_TRUE(queries.BuildRenderGraph(scene));
+    ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
     const uint64_t                    prepared = queries.GetMemoryBytes();
     RHIAccelerationStructureBuildDesc empty;
     empty.type                   = RHIAccelerationStructureType::eTopLevel;
@@ -437,7 +437,7 @@ TEST_F(RenderCoreTest, NativeInstanceUploadsAreBudgetedUntilSubmissionRetires)
     EXPECT_EQ(queries.GetMemoryBytes(), prepared);
     device->WaitForIdle();
     ASSERT_TRUE(graph.Begin());
-    ASSERT_TRUE(queries.BuildRenderGraph(scene));
+    ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
     EXPECT_EQ(queries.GetMemoryBytes(), prepared - instanceBytes);
     queries.Destroy();
     device->DestroyBuffer(sceneInputs.vertices);
@@ -487,7 +487,7 @@ TEST_P(SceneRayQueryCacheTest, DeclinedCandidatesReuseStorageAndRemainBudgeted)
         RenderGraph& graph = *device->GetCurrentFrameRDG();
         ASSERT_TRUE(graph.Begin());
         const uint64_t uploads = device->GetStagedUploadBytes();
-        ASSERT_TRUE(queries.BuildRenderGraph(scene, frame >= slots ? warmedBytes + instanceBytes : 0));
+        ASSERT_TRUE(queries.BuildRenderGraph(graph, scene, frame >= slots ? warmedBytes + instanceBytes : 0));
         ASSERT_TRUE(graph.End());
         queries.OnRenderGraphExecuted(RenderFrameResult::eDeclined);
         EXPECT_FALSE(queries.IsReady());
@@ -513,13 +513,13 @@ TEST_P(SceneRayQueryCacheTest, DeclinedCandidatesReuseStorageAndRemainBudgeted)
         device->NextFrame();
     }
     EXPECT_GT(warmedBytes, 0u);
-    EXPECT_FALSE(queries.BuildRenderGraph(scene, warmedBytes - 1));
+    EXPECT_FALSE(queries.BuildRenderGraph(*device->GetCurrentFrameRDG(), scene, warmedBytes - 1));
     EXPECT_STREQ(queries.GetReason(), "acceleration_structure_budget");
     EXPECT_EQ(rhi->bufferCreations, warmedCreations);
     queries.Destroy();
     device->WaitForIdle();
     // Prune completed retirements before the tiny budget rejects a new snapshot.
-    EXPECT_FALSE(queries.BuildRenderGraph(scene, 1));
+    EXPECT_FALSE(queries.BuildRenderGraph(*device->GetCurrentFrameRDG(), scene, 1));
     EXPECT_EQ(queries.GetMemoryBytes(), 0u);
     queries.Destroy();
 }

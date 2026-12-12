@@ -155,7 +155,7 @@ TEST_F(RenderCoreTest, EmptyVoxelInputClearsAllSurfaceOutputsWithoutSceneBinding
     RenderGraph* graph = device->GetCurrentFrameRDG();
     ASSERT_TRUE(graph->Begin());
     EXPECT_TRUE(volumes.BeginVolumeUpdate(*graph));
-    volumes.ResolveVolume();
+    volumes.ResolveVolume(*graph);
     ASSERT_TRUE(graph->End());
     ASSERT_TRUE(device->ExecuteRenderGraph(*graph)) << graph->GetResult().message;
     volumes.OnRenderGraphExecuted(RenderFrameResult::eSubmitted);
@@ -187,13 +187,13 @@ TEST_F(RenderCoreTest, AveragedReflectanceClearsAndRetriesWithoutPublishingFaile
     RHITexture* output = volumes.GetVoxelTextures().pReflectance;
     ASSERT_NE(sums, nullptr);
     ASSERT_NE(output, nullptr);
-    volumes.ResolveVolume();
+    volumes.ResolveVolume(graph);
     ASSERT_TRUE(graph.End());
     volumes.OnRenderGraphExecuted(RenderFrameResult::eFailed);
     EXPECT_EQ(volumes.GetGeometryRevision(), 0u);
     ASSERT_TRUE(graph.Begin());
     ASSERT_TRUE(volumes.BeginVolumeUpdate(graph));
-    volumes.ResolveVolume();
+    volumes.ResolveVolume(graph);
     ASSERT_TRUE(graph.End());
     ASSERT_TRUE(device->ExecuteRenderGraph(graph)) << graph.GetResult().message;
     volumes.OnRenderGraphExecuted(RenderFrameResult::eSubmitted);
@@ -381,13 +381,13 @@ TEST_F(RenderCoreTest, VoxelGISettingsInvalidateOnlyDependentPasses)
         {
             graph->AddTransferPass("InitializeSky").ClearTexture(sceneInputs.environment.pPrefiltered, Color(0));
         }
-        gi.BuildRayQueryGraph();
+        gi.BuildRayQueryGraph(*graph);
         EXPECT_FALSE(gi.UsesHardwareShadows()); // This device has no queries: an explicit request must still fall back.
         // A successful query-only frame (for example shadow-map preparation falling
         // back to PBR) must not publish an invalidated but unrecorded radiance cache.
         if (frame != 34)
         {
-            gi.BuildRenderGraph();
+            VoxelRadianceFeature::Record(*graph, gi);
         }
         graph->AddComputePass(IntentPass("keepalive"));
         metrics.RequestCapture();
@@ -407,20 +407,6 @@ TEST_F(RenderCoreTest, VoxelGISettingsInvalidateOnlyDependentPasses)
     gi.Destroy();
     volumes.Destroy();
     device->DestroyTexture(sceneInputs.environment.pPrefiltered);
-}
-
-// Compute GI waits for the distance field, built on the GPU in bounded per-frame work
-// (VoxelGIRenderer::IsPreparingField). Tests that trace on a prepared frame poll until it is ready.
-bool BuildPreparedRayQueryGraph(VoxelGIRenderer& gi)
-{
-    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-    bool                                        ready    = gi.BuildRayQueryGraph();
-    while (!ready && gi.IsPreparingField() && std::chrono::steady_clock::now() < deadline)
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        ready = gi.BuildRayQueryGraph();
-    }
-    return ready;
 }
 
 // Field construction programs on this fake device, which reports desktop compute limits. The scene
@@ -504,7 +490,7 @@ TEST_F(RenderCoreTest, DistanceFieldDerivedCapacitiesFitNativeAllocationBudget)
         const uint32_t     creations = rhi->bufferCreations;
         RenderGraph&       graph     = *device->GetCurrentFrameRDG();
         ASSERT_TRUE(graph.Begin());
-        const DistanceFieldScene::State state = field.BuildRenderGraph(scene);
+        const DistanceFieldScene::State state = field.BuildRenderGraph(graph, scene);
         if (scenario == 0)
         {
             ASSERT_NE(state, DistanceFieldScene::State::Failed) << field.GetFailureReason();
@@ -572,7 +558,7 @@ TEST_F(RenderCoreTest, DistanceFieldSuspendDropsAnUnfinishedBuildAndFreesItsScra
     {
         RenderGraph& graph = *device->GetCurrentFrameRDG();
         ASSERT_TRUE(graph.Begin());
-        ASSERT_EQ(field.BuildRenderGraph(scene), DistanceFieldScene::State::Pending) << field.GetFailureReason();
+        ASSERT_EQ(field.BuildRenderGraph(graph, scene), DistanceFieldScene::State::Pending) << field.GetFailureReason();
         graph.AddComputePass(IntentPass("keepalive"));
         ASSERT_TRUE(graph.End()) << graph.GetResult().message;
         ASSERT_TRUE(device->ExecuteRenderGraph(graph)) << graph.GetResult().message;
@@ -597,7 +583,7 @@ TEST_F(RenderCoreTest, DistanceFieldSuspendDropsAnUnfinishedBuildAndFreesItsScra
         // Selecting Compute again restarts the dropped build.
         RenderGraph& graph = *device->GetCurrentFrameRDG();
         ASSERT_TRUE(graph.Begin());
-        EXPECT_EQ(field.BuildRenderGraph(scene), DistanceFieldScene::State::Pending) << field.GetFailureReason();
+        EXPECT_EQ(field.BuildRenderGraph(graph, scene), DistanceFieldScene::State::Pending) << field.GetFailureReason();
         EXPECT_GT(field.GetScratchBytes(), 0u);
         graph.AddComputePass(IntentPass("keepalive"));
         ASSERT_TRUE(graph.End()) << graph.GetResult().message;
@@ -619,7 +605,7 @@ bool BuildRayQueryFrame(RenderDevice* device, VoxelGIRenderer& gi)
 {
     RenderGraph& graph = *device->GetCurrentFrameRDG();
     EXPECT_TRUE(graph.Begin());
-    const bool ready = gi.BuildRayQueryGraph();
+    const bool ready = gi.BuildRayQueryGraph(graph);
     graph.AddComputePass(IntentPass("keepalive"));
     EXPECT_TRUE(graph.End()) << graph.GetResult().message;
     EXPECT_TRUE(device->ExecuteRenderGraph(graph)) << graph.GetResult().message;
@@ -811,7 +797,7 @@ bool BuildChangedRayQueryFrame(RenderDevice* device, RenderScene& scene, VoxelGI
     EXPECT_TRUE(scene.CommitGeometryUpdates());
     RenderGraph& graph = *device->GetCurrentFrameRDG();
     EXPECT_TRUE(graph.Begin());
-    const bool ready = gi.BuildRayQueryGraph();
+    const bool ready = gi.BuildRayQueryGraph(graph);
     graph.AddComputePass(IntentPass("keepalive"));
     EXPECT_TRUE(graph.End()) << graph.GetResult().message;
     EXPECT_TRUE(device->ExecuteRenderGraph(graph)) << graph.GetResult().message;

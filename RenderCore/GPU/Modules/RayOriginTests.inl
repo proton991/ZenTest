@@ -55,7 +55,7 @@ TEST_P(RayQueryIntegrationTest, NearOriginSurfaceOffsetsRejectSelfHits)
             ASSERT_TRUE(scene.Update());
             RenderGraph& graph = *device->GetCurrentFrameRDG();
             ASSERT_TRUE(graph.Begin());
-            ASSERT_TRUE(queries.BuildRenderGraph(scene));
+            ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
             RHIFlags<RHIBufferUsageFlagBits> usage;
             usage.SetFlags(RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer);
             RHIBuffer* output = Buffer(16 * sizeof(Vec4), usage, nullptr, RHIBufferAllocateType::eGPU);

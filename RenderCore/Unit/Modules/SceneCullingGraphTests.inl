@@ -75,7 +75,6 @@ TEST_F(RenderCoreTest, CulledGBufferGraphBatchesShrinkAcrossFramesAndReuseUnchan
     RenderScene              scene(device, data);
     DeferredLightingRenderer lighting(device);
     lighting.Init();
-    lighting.SetRenderScene(&scene);
     const uint32_t counts[] = {137, 137, 65, 65, 1, 0};
     for (uint32_t frame = 0; frame < 6; ++frame)
     {
@@ -93,7 +92,7 @@ TEST_F(RenderCoreTest, CulledGBufferGraphBatchesShrinkAcrossFramesAndReuseUnchan
         rhi->graphics.pushConstants.clear();
         RenderGraph& graph = *device->GetCurrentFrameRDG();
         ASSERT_TRUE(graph.Begin());
-        lighting.BuildGBufferGraph(RenderView::FromViewport(viewport));
+        RecordGBuffer(graph, lighting, scene, RenderView::FromViewport(viewport));
         const SceneCullingResult result = lighting.GetGPUCullingStatus();
         EXPECT_EQ(result.status, frame == 5 ? SceneCullingStatus::eEmpty : SceneCullingStatus::eCulled);
         EXPECT_EQ(result.candidateCount, counts[frame]);
@@ -167,7 +166,6 @@ TEST_F(RenderCoreTest, CulledGBufferGraphReportsCapabilityLimitAndDisabledFallba
     RenderScene              scene(device, data);
     DeferredLightingRenderer lighting(device);
     lighting.Init();
-    lighting.SetRenderScene(&scene);
     const RHIGPUInfo         supported  = rhi->info;
     const SceneCullingStatus expected[] = {SceneCullingStatus::eUnsupportedFirstInstance,
                                            SceneCullingStatus::eBufferLimit,
@@ -211,7 +209,7 @@ TEST_F(RenderCoreTest, CulledGBufferGraphReportsCapabilityLimitAndDisabledFallba
         rhi->graphics.indexedDraws.clear();
         RenderGraph& graph = *device->GetCurrentFrameRDG();
         ASSERT_TRUE(graph.Begin());
-        lighting.BuildGBufferGraph(RenderView::FromViewport(viewport));
+        RecordGBuffer(graph, lighting, scene, RenderView::FromViewport(viewport));
         EXPECT_EQ(lighting.GetGPUCullingStatus().status, expected[scenario]);
         EXPECT_EQ(lighting.GetGPUCullingStatus().candidateCount, expectedCandidates[scenario]);
         // The last scenario reuses the records uploaded by the one before it.

@@ -2770,10 +2770,11 @@ HeapVector<uint8_t> ReadBallRadianceSlice(rc::RenderDevice& device, EditorContro
     data.selection.w             = static_cast<uint32_t>((surfaceBounds.GetCenter().z - voxelizer->GetVoxelBounds().GetMin().z)
                                                          / voxelizer->GetVoxelSize());
 
-    rc::RDGGraphicsPassDesc pass =
-        rc::MakeDebugVisualizationPass(editor.GetViewport().GetRenderView(), "RenderDebugVolumeSP", data);
+    const rc::RenderView    view = editor.GetViewport().GetRenderView();
+    rc::RDGGraphicsPassDesc pass = rc::MakeDebugVisualizationPass(view, graph.GetResourceManager()->ImportTexture(view.color),
+                                                                  "RenderDebugVolumeSP", data);
 
-    RHISampler* sampler = device.CreateSampler({});
+    RHISampler* sampler          = device.CreateSampler({});
 
     pass.BindSampledTexture("sourceImage", sampler,
                             device.GetRendererServer()->RequestVoxelGI()->GetRadianceTexture()->GetDefaultView());

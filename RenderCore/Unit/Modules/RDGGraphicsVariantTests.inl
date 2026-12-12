@@ -173,7 +173,6 @@ TEST_F(RenderCoreTest, ForwardBlendDrawsTrianglesUntilADeclinedSortedUploadSucce
     RenderScene              scene(device, data);
     DeferredLightingRenderer lighting(device);
     lighting.Init();
-    lighting.SetRenderScene(&scene);
     // Neither the scene nor the view changes, so only the retained upload can end the fallback.
     for (uint32_t frame = 0; frame < 3; ++frame)
     {
@@ -182,7 +181,7 @@ TEST_F(RenderCoreTest, ForwardBlendDrawsTrianglesUntilADeclinedSortedUploadSucce
         rhi->graphics.indexedDraws.clear();
         RenderGraph& graph = *device->GetCurrentFrameRDG();
         ASSERT_TRUE(graph.Begin());
-        lighting.BuildRenderGraph(RenderView::FromViewport(viewport));
+        RecordPBR(graph, lighting, scene, RenderView::FromViewport(viewport));
         ASSERT_TRUE(graph.End()) << graph.GetResult().message;
         ASSERT_TRUE(device->ExecuteRenderGraph(graph)) << graph.GetResult().message;
         device->FlushRHIThread();
@@ -265,10 +264,9 @@ TEST_F(RenderCoreTest, GBufferGroupsOpaqueMaskedAndMirroredDrawsWithoutChangingF
     RenderScene              scene(device, data);
     DeferredLightingRenderer lighting(device);
     lighting.Init();
-    lighting.SetRenderScene(&scene);
     RenderGraph& graph = *device->GetCurrentFrameRDG();
     ASSERT_TRUE(graph.Begin());
-    lighting.BuildGBufferGraph(RenderView::FromViewport(viewport));
+    RecordGBuffer(graph, lighting, scene, RenderView::FromViewport(viewport));
     ASSERT_TRUE(graph.End());
     ASSERT_TRUE(device->ExecuteRenderGraph(graph)) << graph.GetResult().message;
     EXPECT_EQ(rhi->graphics.renderingCount, 1u);

@@ -1,4 +1,5 @@
 #include "RenderCoreUnitFixture.h"
+#include "Graphics/RenderCore/V2/Features/ShadowFeature.h"
 #include "ZenRHI/TestSupport/RHIMessageWindow.h"
 #include "AssetLib/SurfaceGeometry.h"
 
@@ -691,8 +692,6 @@ TEST_F(RenderCoreTest, LightingCaptureRejectsInvalidTargetsAndRetriesWithoutCopy
 
     lighting.Init();
 
-    lighting.SetRenderScene(&scene);
-
     constexpr uint32_t bytes  = 8 * 8 * ZEN_LIGHTING_CAPTURE_BYTES_PER_PIXEL;
 
     TestBuffer* output        = Buffer(bytes);
@@ -737,7 +736,7 @@ TEST_F(RenderCoreTest, LightingCaptureRejectsInvalidTargetsAndRetriesWithoutCopy
             }
         }
 
-        lighting.BuildRenderGraph(RenderView::FromViewport(viewport));
+        RecordPBR(graph, lighting, scene, RenderView::FromViewport(viewport));
 
         const bool valid = scenario == 0 || scenario == 4;
 
@@ -859,10 +858,6 @@ TEST_F(RenderCoreTest, RenderersRebuildCurrentBindingsTargetsAndSnapshotDrawData
 
     skybox.Init();
 
-    lighting.SetRenderScene(&scene);
-
-    skybox.SetRenderScene(&scene);
-
     HeapVector<RHIResource*> priorBindings;
 
     uint32_t pipelinesAfterResize = 0;
@@ -910,9 +905,9 @@ TEST_F(RenderCoreTest, RenderersRebuildCurrentBindingsTargetsAndSnapshotDrawData
 
         graph->Begin();
 
-        skybox.BuildRenderGraph(RenderView::FromViewport(viewport));
+        ASSERT_TRUE(RecordSkybox(*graph, skybox, scene, RenderView::FromViewport(viewport)));
 
-        lighting.BuildRenderGraph(RenderView::FromViewport(viewport));
+        RecordPBR(*graph, lighting, scene, RenderView::FromViewport(viewport));
 
         if (frame == 0)
         {
@@ -929,9 +924,9 @@ TEST_F(RenderCoreTest, RenderersRebuildCurrentBindingsTargetsAndSnapshotDrawData
             // Rebuild without loading/preprocessing the environment again.
             ASSERT_TRUE(graph->Begin());
 
-            skybox.BuildRenderGraph(RenderView::FromViewport(viewport));
+            ASSERT_TRUE(RecordSkybox(*graph, skybox, scene, RenderView::FromViewport(viewport)));
 
-            lighting.BuildRenderGraph(RenderView::FromViewport(viewport));
+            RecordPBR(*graph, lighting, scene, RenderView::FromViewport(viewport));
         }
 
         ASSERT_TRUE(graph->End());
@@ -1164,8 +1159,6 @@ TEST_F(RenderCoreTest, GBufferFollowsTheSuppliedViewAndIsNotDeclaredWhileSuspend
 
     lighting.Init();
 
-    lighting.SetRenderScene(&scene);
-
     RenderGraph& graph = *device->GetCurrentFrameRDG();
 
     // Odd and non-square extents, then minimized, then restored.
@@ -1179,7 +1172,7 @@ TEST_F(RenderCoreTest, GBufferFollowsTheSuppliedViewAndIsNotDeclaredWhileSuspend
 
         ASSERT_TRUE(graph.Begin());
 
-        lighting.BuildGBufferGraph(RenderView::FromViewport(viewport));
+        RecordGBuffer(graph, lighting, scene, RenderView::FromViewport(viewport));
 
         EXPECT_EQ(lighting.GetGBufferExtent(), extent);
 

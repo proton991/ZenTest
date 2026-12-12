@@ -441,7 +441,7 @@ TEST_P(RayQueryIntegrationTest, SceneOpacityMicromapExcludesBlendAndTransmissive
         const uint64_t scratchOff = (alignment - scratch->GetDeviceAddress() % alignment) % alignment;
         RenderGraph&   graph      = *device->GetCurrentFrameRDG();
         ASSERT_TRUE(graph.Begin());
-        maskOmm->Record(scene, scratch, scratchOff);
+        maskOmm->Record(graph, scene, scratch, scratchOff);
         ASSERT_TRUE(graph.End()) << graph.GetResult().message;
         ASSERT_TRUE(device->ExecuteRenderGraph(graph));
         maskOmm->OnExecuted(RenderFrameResult::eSubmitted);
@@ -499,7 +499,7 @@ TEST_P(RayQueryIntegrationTest, SceneOpacityMicromapExcludesBlendAndTransmissive
             ASSERT_TRUE(scene.Update());
             RenderGraph& stepGraph = *device->GetCurrentFrameRDG();
             ASSERT_TRUE(stepGraph.Begin());
-            ASSERT_TRUE(queries.BuildRenderGraph(scene));
+            ASSERT_TRUE(queries.BuildRenderGraph(stepGraph, scene));
             ASSERT_TRUE(stepGraph.End()) << stepGraph.GetResult().message;
             ASSERT_TRUE(device->ExecuteRenderGraph(stepGraph));
             queries.OnRenderGraphExecuted(RenderFrameResult::eSubmitted);

@@ -180,7 +180,7 @@ TEST_F(RenderCoreTest, SceneShadowsCacheStaticFacesAndInvalidateAfterLightOrHand
 
             ASSERT_TRUE(graph->Begin());
 
-            shadows.BuildRenderGraph(scene);
+            ShadowFeature::Draw(*graph, shadows, scene);
 
             ASSERT_TRUE(graph->End());
 
@@ -211,7 +211,7 @@ TEST_F(RenderCoreTest, SceneShadowsCacheStaticFacesAndInvalidateAfterLightOrHand
         {
             graph->AddTransferPass("InitializeMaterial").ClearTexture(sceneInputs.textures[0]->GetTexture(), Color(1));
         }
-        shadows.BuildRenderGraph(scene);
+        ShadowFeature::Draw(*graph, shadows, scene);
         graph->AddComputePass(IntentPass("keepalive"));
         metrics.RequestCapture();
         ASSERT_TRUE(graph->End()) << graph->GetResult().message;
@@ -338,7 +338,7 @@ TEST_F(RenderCoreTest, SceneShadowsCullDrawsAndInvalidateOnlyFacesTouchedByChang
             ++sceneInputs.shadowCasters[0].revision;
             ASSERT_TRUE(shadows.Prepare(scene, true));
             ASSERT_TRUE(graph->Begin());
-            shadows.BuildRenderGraph(scene);
+            ShadowFeature::Draw(*graph, shadows, scene);
             ASSERT_TRUE(graph->End());
             shadows.OnRenderGraphExecuted(RenderFrameResult::eDeclined);
             // Reverting a declined update reuses committed maps. Keeping it must retry.
@@ -370,7 +370,7 @@ TEST_F(RenderCoreTest, SceneShadowsCullDrawsAndInvalidateOnlyFacesTouchedByChang
         {
             graph->AddTransferPass("InitializeMaterial").ClearTexture(sceneInputs.textures[0]->GetTexture(), Color(1));
         }
-        shadows.BuildRenderGraph(activeScene);
+        ShadowFeature::Draw(*graph, shadows, activeScene);
         graph->AddComputePass(IntentPass("keepalive"));
         metrics.RequestCapture();
         rhi->graphics.indexedDraws.clear();

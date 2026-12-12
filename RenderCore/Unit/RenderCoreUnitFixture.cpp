@@ -1,9 +1,68 @@
 #include "RenderCoreUnitFixture.h"
+#include "Graphics/RenderCore/V2/Features/WorkspaceFeature.h"
+#include "Graphics/RenderCore/V2/Features/SkyboxFeature.h"
+#include "Graphics/RenderCore/V2/Features/SceneCullingFeature.h"
+#include "Graphics/RenderCore/V2/Features/GBufferFeature.h"
+#include "Graphics/RenderCore/V2/Features/LightingFeature.h"
+#include "Graphics/RenderCore/V2/Features/ForwardFeature.h"
+#include "Graphics/RenderCore/V2/Features/ToneMappingFeature.h"
 
 namespace zen::test::rc_unit
 {
 std::unordered_map<std::string, asset::TextureInfo> textureFiles;
 SceneInputs                                         sceneInputs;
+
+testing::AssertionResult RenderCoreTest::RecordSkybox(RenderGraph&      graph,
+                                                      SkyboxRenderer&   skybox,
+                                                      RenderScene&      scene,
+                                                      const RenderView& view)
+{
+    RenderFeatureRegistry registry;
+    Renderer              renderer(device->GetRDGContext());
+    RenderPipeline        pipeline;
+    pipeline.inputs = {RenderPort::Host<SceneSelection>("selection"), RenderPort::Host<RenderView>("view"),
+                       RenderPort::Host<ScenePresentation>("presentation"), RenderPort::Host<SkyboxRenderer*>("skybox")};
+    const RenderConnection selection{"selection", {{}, "selection"}};
+    const RenderConnection viewPort{"view", {{}, "view"}};
+    pipeline.steps = {
+        {"Workspace", "Workspace", {selection, viewPort, {"presentation", {{}, "presentation"}}}},
+        {"Skybox", "Skybox", {selection, viewPort, {"skybox", {{}, "skybox"}}, {"color", {"Workspace", "color"}}}}};
+    pipeline.results = {{"Skybox", "color"}};
+    const DebugSelection    debug{};
+    const SceneSelection    selected{&scene, debug};
+    const ScenePresentation presentation{};
+    SkyboxRenderer*         environment = &skybox;
+    const RenderInput       inputs[]{RenderInput::Bind("selection", selected), RenderInput::Bind("view", view),
+                                     RenderInput::Bind("presentation", presentation), RenderInput::Bind("skybox", environment)};
+    const bool              recorded = registry.Register(WorkspaceFeature::Type()) && registry.Register(SkyboxFeature::Type())
+                                    && renderer.Configure(pipeline, registry) && renderer.AddView(view.historyId)
+                                    && renderer.Build(graph, view.historyId, inputs);
+    return recorded ? testing::AssertionSuccess() : testing::AssertionFailure() << renderer.GetError();
+}
+
+GBufferTextures RenderCoreTest::RecordGBuffer(RenderGraph&              graph,
+                                              DeferredLightingRenderer& renderer,
+                                              RenderScene&              scene,
+                                              const RenderView&         view,
+                                              bool                      hybrid)
+{
+    const GBufferDraws draws = SceneCullingFeature::Cull(graph, renderer, scene, view, hybrid);
+    return GBufferFeature::Draw(graph, renderer, scene, view, draws);
+}
+
+void RenderCoreTest::RecordPBR(RenderGraph&              graph,
+                               DeferredLightingRenderer& renderer,
+                               RenderScene&              scene,
+                               const RenderView&         view)
+{
+    const GBufferTextures surfaces = RecordGBuffer(graph, renderer, scene, view);
+    const RDGTexture      color    = graph.GetResourceManager()->ImportTexture(view.color);
+    const LightingSources sources{};
+    const LightingPath    path = LightingFeature::Shade(graph, renderer, scene, view, surfaces, sources, color);
+    const ForwardColor    forward =
+        path.forward ? ForwardFeature::Draw(graph, renderer, scene, view, surfaces, path) : ForwardColor{};
+    ToneMappingFeature::Resolve(graph, renderer, scene, view, sources, forward, color);
+}
 
 void RegisterReflectedShader(TestRHI& rhi, NameID name, RHIShaderCreateInfo info)
 {

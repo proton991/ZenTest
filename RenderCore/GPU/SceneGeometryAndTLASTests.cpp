@@ -144,13 +144,13 @@ TEST_P(RayQueryIntegrationTest, SceneSnapshotsTrackOpacityDeformationMotionAndRe
             }
             RenderGraph& graph = *device->GetCurrentFrameRDG();
             ASSERT_TRUE(graph.Begin());
-            ASSERT_TRUE(queries.BuildRenderGraph(scene));
+            ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
             if (frame == 10)
             {
                 ASSERT_TRUE(graph.End()) << graph.GetResult().message;
                 queries.OnRenderGraphExecuted(RenderFrameResult::eDeclined);
                 ASSERT_TRUE(graph.Begin());
-                ASSERT_TRUE(queries.BuildRenderGraph(scene));
+                ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
             }
             const bool ordinaryAlphaEdit = frame >= 10 && !device->GetGPUInfo().rayQuery.opacityMicromap;
             EXPECT_EQ(queries.GetBuildStatistics().built, ordinaryAlphaEdit ? 0u : built[frame]);
@@ -248,10 +248,10 @@ TEST_P(RayQueryIntegrationTest, SceneSnapshotsTrackOpacityDeformationMotionAndRe
             EXPECT_NE(records[384].w, 0u);
             RenderGraph& graph = *device->GetCurrentFrameRDG();
             ASSERT_TRUE(graph.Begin());
-            ASSERT_TRUE(queries.BuildRenderGraph(scene));
+            ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
             CheckSceneHits(scene, queries, firstIncluded ? 1.25f : 1.75f, false, edit.master ? 1.25f : 1.75f);
         }
-        EXPECT_FALSE(queries.BuildRenderGraph(scene, 1));
+        EXPECT_FALSE(queries.BuildRenderGraph(*device->GetCurrentFrameRDG(), scene, 1));
         EXPECT_STREQ(queries.GetReason(), "acceleration_structure_budget");
         queries.Destroy();
         scene.Destroy();
@@ -345,7 +345,7 @@ TEST_P(RayQueryIntegrationTest, DeformingOneMeshRefitsOnlyItInPlaceAndRebuildsAf
 
         const uint64_t beforeUploads = device->GetStagedUploadBytes();
         const uint64_t beforeMemory  = queries.GetMemoryBytes();
-        ASSERT_TRUE(queries.BuildRenderGraph(scene));
+        ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
         if (frame >= 2)
         {
             // Two inactive/active snapshots suffice even when every edit uses
@@ -376,7 +376,7 @@ TEST_P(RayQueryIntegrationTest, DeformingOneMeshRefitsOnlyItInPlaceAndRebuildsAf
             ASSERT_TRUE(scene.Update());
             ASSERT_TRUE(graph.Begin());
 
-            ASSERT_TRUE(queries.BuildRenderGraph(scene));
+            ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
 
             EXPECT_EQ(queries.GetGeneration(), recordedGeneration);
         }
@@ -452,7 +452,7 @@ TEST_P(RayQueryIntegrationTest, SingularAuthoredInstanceStaysOutOfTheSceneTLAS)
         SceneRayQuery queries(device);
         RenderGraph&  graph = *device->GetCurrentFrameRDG();
         ASSERT_TRUE(graph.Begin());
-        ASSERT_TRUE(queries.BuildRenderGraph(scene));
+        ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
         CheckSceneHits(scene, queries, 1.0f, false, -1.0f);
         EXPECT_TRUE(queries.IsReady());
         queries.Destroy();
