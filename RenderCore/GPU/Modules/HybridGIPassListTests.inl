@@ -55,6 +55,19 @@ std::string CaptureLiveScenePasses(RenderDevice&     device,
     queues.clear();
     for (const RDGNodeMetrics& node : nodes)
     {
+        // The offscreen capture must distinguish feature owners even when the pass list is unchanged.
+        if (node.name == "OffScreen")
+        {
+            EXPECT_EQ(node.instanceLabel.ToString(), "GBuffer");
+        }
+        else if (node.name == "HybridTrace" || node.name == "ScreenProbeGather")
+        {
+            EXPECT_EQ(node.instanceLabel.ToString(), "GI") << node.name.ToString();
+        }
+        else if (node.name == "ForwardToneMap")
+        {
+            EXPECT_EQ(node.instanceLabel.ToString(), "Forward");
+        }
         passes += (passes.empty() ? "" : ", ") + node.name.ToString();
         queues += node.name.ToString() + "@" + RHIQueueName(node.plannedQueue) + " ";
     }

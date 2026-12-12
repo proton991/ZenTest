@@ -5,6 +5,7 @@
 #include "SyntheticEnvironment.h"
 #include "Graphics/RenderCore/V2/Renderer/DeferredLightingRenderer.h"
 #include "Graphics/RenderCore/V2/Renderer/HybridGIRenderer.h"
+#include "Graphics/RenderCore/V2/Renderer/RenderOverlay.h"
 #include "Graphics/RenderCore/V2/Renderer/RendererServer.h"
 #include "Graphics/RenderCore/V2/Renderer/VoxelizerBase.h"
 #include "Graphics/RenderCore/V2/Renderer/VoxelGIRenderer.h"
@@ -21,6 +22,7 @@
 #include "AssetLib/SceneAssetIO.h"
 #include <gtest/gtest.h>
 #include <spdlog/sinks/ostream_sink.h>
+#include <algorithm>
 #include <chrono>
 #include <thread>
 #include <fstream>
@@ -58,6 +60,18 @@ namespace
 {
 #include "EditorRenderingTestSupport.inl"
 
+struct CaptureTestOverlay final : rc::RenderOverlay
+{
+    rc::SceneCompositor compositor;
+    rc::RenderView      scene;
+    bool                reject{true};
+
+    bool BuildRenderGraph(rc::RenderGraph& graph, RHIViewport& viewport) override
+    {
+        return compositor.BuildRenderGraph(graph, rc::RenderView::FromViewport(viewport), scene) && !reject;
+    }
+};
+
 TEST_P(EditorRendering, RenderGraphCaptureTracksSceneSettingsAndExcludesPresentationOnlyFrames)
 {
     platform::NativeWindow    window({"Render graph capture test", true, 400, 300, 0, false});
@@ -79,9 +93,9 @@ TEST_P(EditorRendering, RenderGraphCaptureTracksSceneSettingsAndExcludesPresenta
     metrics.logging.sampleEvery = 1;
     metrics.logging.minInterval = std::chrono::milliseconds(0);
     device.GetRDGMetrics().Configure(metrics);
+    rc::RendererServer&  server = *device.GetRendererServer();
     rc::RDGDebugSnapshot snapshot;
-    ASSERT_EQ(device.GetRendererServer()->DispatchRenderWorkloads(editor.GetViewport().GetRenderView(), nullptr, true,
-                                                                  presentation, &snapshot),
+    ASSERT_EQ(server.DispatchRenderWorkloads(editor.GetViewport().GetRenderView(), nullptr, true, presentation, &snapshot),
               rc::RenderFrameResult::eSubmitted);
     EXPECT_TRUE(snapshot.accepted);
     EXPECT_TRUE(device.GetRDGMetrics().GetLastSnapshot().sceneDispatch);
@@ -92,20 +106,38 @@ TEST_P(EditorRendering, RenderGraphCaptureTracksSceneSettingsAndExcludesPresenta
     ASSERT_TRUE(editor.StageRenderingSettings(settings));
     ASSERT_TRUE(editor.UpdateRenderingSettings());
     EXPECT_GT(editor.GetRenderingState().GetAppliedRevision(), firstRevision);
-    ASSERT_EQ(device.GetRendererServer()->DispatchRenderWorkloads(editor.GetViewport().GetRenderView(), nullptr, true,
-                                                                  presentation, &snapshot),
+
+    // Reject after declaring the compositor. An abandoned graph must leave the last capture intact
+    // and release the recording so the same frame can be retried.
+    CaptureTestOverlay overlay;
+    overlay.scene = editor.GetViewport().GetRenderView();
+    ASSERT_TRUE(overlay.compositor.Init(device));
+    ASSERT_EQ(server.DispatchRenderWorkloads(overlay.scene, &overlay, true, presentation, &snapshot),
+              rc::RenderFrameResult::eFailed);
+    EXPECT_TRUE(snapshot.accepted);
+    EXPECT_EQ(snapshot.frame, firstFrame);
+    EXPECT_FALSE(server.GetDebugOutputDescription().available);
+    overlay.reject = false;
+    ASSERT_EQ(server.DispatchRenderWorkloads(overlay.scene, &overlay, true, presentation, &snapshot),
               rc::RenderFrameResult::eSubmitted);
     EXPECT_GT(snapshot.frame, firstFrame);
-    bool debugPass = false;
-    for (const rc::RDGDebugPass& pass : snapshot.passes)
-    {
-        debugPass |= pass.name == "RenderDebugVisualization";
-    }
-    EXPECT_TRUE(debugPass);
+    EXPECT_TRUE(server.GetDebugOutputDescription().available);
+    const rc::RDGDebugPass* debugPass = std::ranges::find(snapshot.passes, "RenderDebugVisualization", &rc::RDGDebugPass::name);
+    const rc::RDGDebugPass* presentPass = std::ranges::find(snapshot.passes, "ScenePresentation", &rc::RDGDebugPass::name);
+    ASSERT_NE(debugPass, snapshot.passes.end());
+    ASSERT_NE(presentPass, snapshot.passes.end());
+    EXPECT_EQ(debugPass->instanceLabel, "Debug");
+    EXPECT_EQ(presentPass->instanceLabel, "Presentation");
+    EXPECT_TRUE(presentPass->live);
+    EXPECT_LT(debugPass->order, presentPass->order);
+    EXPECT_TRUE(std::ranges::any_of(snapshot.dependencies, [debugPass, presentPass](const rc::RDGDependency& edge) {
+        return edge.source == RDG_ID(debugPass->id) && edge.destination == RDG_ID(presentPass->id)
+            && edge.reason == rc::RDGDependencyReason::eVersionProducer;
+    }));
+
     const uint64_t capturedFrame = snapshot.frame;
     device.NextFrame();
-    ASSERT_EQ(device.GetRendererServer()->DispatchRenderWorkloads(editor.GetViewport().GetRenderView(), nullptr, false,
-                                                                  presentation, &snapshot),
+    ASSERT_EQ(server.DispatchRenderWorkloads(editor.GetViewport().GetRenderView(), nullptr, false, presentation, &snapshot),
               rc::RenderFrameResult::eSubmitted);
     EXPECT_EQ(snapshot.frame, capturedFrame);
     EXPECT_FALSE(device.GetRDGMetrics().GetLastSnapshot().sceneDispatch);

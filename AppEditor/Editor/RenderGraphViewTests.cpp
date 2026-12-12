@@ -340,6 +340,10 @@ TEST(RenderGraphLayout, FrameChangesReuseLayoutButQueueChangesRebuildIt)
     ++graph.generation;
     EXPECT_FALSE(layout.Update(graph, false));
     EXPECT_EQ(layout.positions[1].x, previous.x);
+    const std::string previousKey = layout.keys[1];
+    graph.passes[1].instanceLabel = "AlternateView";
+    EXPECT_TRUE(layout.Update(graph, false));
+    EXPECT_NE(layout.keys[1], previousKey);
     graph.mode            = rc::RDGDebugExecutionMode::Grouped;
     graph.passes[1].queue = RHICommandContextType::eAsyncCompute;
     EXPECT_TRUE(layout.Update(graph, false));
@@ -382,17 +386,19 @@ TEST(RenderGraphLayout, GroupOrderingMergesWithResourceReasonsForTheSamePassPair
 
 TEST(RenderGraphLayout, InsertingAndRemovingConditionalPassesPreservesIdentityAndPositions)
 {
-    rc::RDGDebugSnapshot graph = MakeLayoutGraph();
-    RenderGraphLayout    layout;
+    rc::RDGDebugSnapshot graph    = MakeLayoutGraph();
+    graph.passes[0].instanceLabel = "Main";
+    RenderGraphLayout layout;
     ASSERT_TRUE(layout.Update(graph, false));
     const HeapVector<ImVec2>      previous = layout.positions;
     const HeapVector<std::string> keys     = layout.keys;
     const rc::RDGDebugSnapshot    original = graph;
     rc::RDGDebugPass              pick;
-    pick.name  = "Pick";
-    pick.live  = true;
-    pick.id    = 0;
-    pick.order = 0;
+    pick.name          = graph.passes[0].name;
+    pick.instanceLabel = "Preview";
+    pick.live          = true;
+    pick.id            = 0;
+    pick.order         = 0;
     graph.passes.insert(graph.passes.begin(), &pick, &pick + 1);
     for (size_t id = 1; id < graph.passes.size(); ++id)
     {
@@ -409,6 +415,7 @@ TEST(RenderGraphLayout, InsertingAndRemovingConditionalPassesPreservesIdentityAn
     }
     // An independent conditional pass must not disturb valid retained cells.
     ASSERT_TRUE(layout.Update(graph, false));
+    EXPECT_NE(layout.keys[0], keys[0]);
     for (size_t id = 0; id < 3; ++id)
     {
         EXPECT_EQ(layout.keys[id + 1], keys[id]);
