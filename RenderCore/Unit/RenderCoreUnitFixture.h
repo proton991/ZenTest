@@ -1,9 +1,10 @@
 #pragma once
+#include "ZenRender/RDG/detail/RDGPassCompiler.h"
 #include "ZenRHI/TestSupport/FakeRHI.h"
 #include <span>
 #include "Math/Math.h"
 #include "Utils/Errors.h"
-#include "Graphics/RenderCore/V2/RenderGraph/RDGDebugSnapshot.h"
+#include "ZenRender/RDG/RDGDebugSnapshot.h"
 #include "Graphics/RenderCore/V2/RenderDevice.h"
 #include "Graphics/RenderCore/V2/RenderObject.h"
 #include "ZenRHI/RHIShaderUtil.h"
@@ -53,7 +54,7 @@ struct RDGSubmissionTestAccess
 {
     static bool LoggedAsyncCompute(const RenderDevice& device)
     {
-        return device.m_loggedAsyncComputeSubmission;
+        return device.GetRDGContext().m_loggedAsyncComputeSubmission;
     }
 
     static RHICompletionSet FrameCompletion(const RenderDevice& device)
@@ -75,7 +76,7 @@ struct RDGSubmissionTestAccess
 
     static RenderSubmissionHistory& History(RenderDevice& device)
     {
-        return device.m_submissionHistory;
+        return device.GetRDGContext().m_submissionHistory;
     }
 
     static bool PrepareHistory(RenderDevice&           device,
@@ -83,19 +84,19 @@ struct RDGSubmissionTestAccess
                                const RDGSchedule&      schedule,
                                RenderSubmissionUpdate& update)
     {
-        return device.PrepareScheduledSubmissionHistory(graph, schedule, update);
+        return device.GetRDGContext().PrepareScheduledSubmissionHistory(graph, schedule, update);
     }
 
     static ResourceStateTracker& Tracker(RenderDevice& device)
     {
-        return device.m_rdgExecutor.GetResourceStateTracker();
+        return device.GetRDGContext().m_rdgExecutor.GetResourceStateTracker();
     }
 
     static RHISubmissionDependency Submission(const RenderDevice& device, const RHIResource* resource)
     {
         RHISubmissionDependency result;
 
-        const RenderResourceHistory* history = device.m_submissionHistory.Find(resource->GetStableId());
+        const RenderResourceHistory* history = device.GetRDGContext().m_submissionHistory.Find(resource->GetStableId());
 
         if (history != nullptr)
         {
@@ -117,16 +118,11 @@ struct RDGSubmissionTestAccess
         return found == tracker.m_contents.end() ? nullptr : &found->second;
     }
 
-    static size_t UnresolvedResources(const RenderSubmissionHistory& history)
-    {
-        return history.m_unresolved.size();
-    }
-
     static bool HasHistory(const RenderDevice& device, uint64_t id)
     {
-        bool found = HasHistory(device.m_rdgExecutor.GetResourceStateTracker(), id)
-                  || device.m_submissionHistory.Find(id) != nullptr
-                  || device.m_rdgExecutor.GetMetrics().m_validator.HasState(id);
+        bool found = HasHistory(device.GetRDGContext().m_rdgExecutor.GetResourceStateTracker(), id)
+                  || device.GetRDGContext().m_submissionHistory.Find(id) != nullptr
+                  || device.GetRDGContext().m_rdgExecutor.GetMetrics().m_validator.HasState(id);
 
         return found;
     }
@@ -135,7 +131,7 @@ struct RDGSubmissionTestAccess
     {
         size_t count = 0;
 
-        for (const RenderDevice::PendingSubmission& pending : device.m_pendingSubmissions)
+        for (const RDGContext::PendingSubmission& pending : device.GetRDGContext().m_pendingSubmissions)
         {
             count += pending.frame != nullptr ? 1u : 0u;
         }
@@ -152,7 +148,7 @@ struct RDGExecutionPlanTestAccess
 
     static RDGExecutor& Executor(RenderDevice& device)
     {
-        return device.m_rdgExecutor;
+        return device.GetRDGContext().m_rdgExecutor;
     }
 
     static bool Prepare(RDGExecutor& executor, RenderGraph& graph, Plan& plan)
@@ -180,12 +176,12 @@ struct RDGExecutionPlanTestAccess
 
     static void AcquireGroups(RenderDevice& device, const RDGSchedule& schedule, HeapVector<RHICommandList*>& lists)
     {
-        device.AcquireScheduledCmdLists(schedule, lists);
+        device.GetRDGContext().AcquireScheduledCmdLists(schedule, lists);
     }
 
     static void ReleaseGroups(RenderDevice& device, std::span<RHICommandList*> lists)
     {
-        device.ReleaseScheduledCmdLists(lists);
+        device.GetRDGContext().ReleaseScheduledCmdLists(lists);
     }
 
     static RDGGraphicsPass* Graphics(RenderGraph& graph)

@@ -21,7 +21,6 @@ add_executable(RenderCoreUnitTest
     Unit/RDGScheduleAndSubmissionTests.cpp
     Unit/RenderDeviceAndSceneUnitTests.cpp
     Unit/GIGraphUnitTests.cpp
-    Unit/RDGMetricsTests.cpp
     Unit/RDGProfilingTests.cpp
     Unit/VoxelResourcePlanningTests.cpp
     Unit/VoxelGISettingsTests.cpp

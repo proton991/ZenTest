@@ -44,7 +44,7 @@ bool Frame(rc::RenderDevice& device, EditorController& editor, bool processPicks
         device.GetRendererServer()->DispatchRenderWorkloads(viewport.GetRenderView()) == rc::RenderFrameResult::eSubmitted;
 
     {
-        rc::RenderGraph graph("EditorHeadlessOverlays");
+        rc::RenderGraph graph(device.GetRDGContext(), "EditorHeadlessOverlays");
 
         valid = valid && graph.Begin();
 
@@ -111,7 +111,7 @@ HeapVector<uint8_t> ReadScenePixels(rc::RenderDevice& device, RHITexture* image)
 
     RHISampler* sampler = device.CreateSampler(RHISamplerCreateInfo::CreateLinearRepeat());
 
-    rc::RenderGraph graph("DebugViewReadback");
+    rc::RenderGraph graph(device.GetRDGContext(), "DebugViewReadback");
 
     EXPECT_TRUE(graph.Begin());
 

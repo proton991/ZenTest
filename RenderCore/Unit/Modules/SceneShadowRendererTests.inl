@@ -401,7 +401,7 @@ TEST_F(RenderCoreTest, SceneSamplerBindingsPreserveAuthoredHeapSlots)
     CreateTestShaderProgram(device, "scene_sampler_slots");
     RHISampler* nearest = device->CreateSampler({});
     RHISampler* linear  = device->CreateSampler(RHISamplerCreateInfo::CreateLinearRepeat());
-    RenderGraph graph("scene_sampler_slots");
+    RenderGraph graph(device->GetRDGContext(), "scene_sampler_slots");
     graph.Begin();
 
     RDGComputePassDesc pass;
@@ -421,7 +421,7 @@ TEST_F(RenderCoreTest, SceneSamplerBindingsRejectDuplicateSlots)
 {
     CreateTestShaderProgram(device, "duplicate_sampler_slots");
     RHISampler* sampler = device->CreateSampler({});
-    RenderGraph graph("duplicate_sampler_slots");
+    RenderGraph graph(device->GetRDGContext(), "duplicate_sampler_slots");
     graph.Begin();
 
     RDGComputePassDesc pass;

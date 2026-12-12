@@ -30,6 +30,7 @@ TEST_P(RDGDebugSnapshotTest, CompleteCaptureOwnsNamesAccessesAndCulledPassesAfte
     {
         const std::string name = fmt::format("LivePass{}", i);
         graph.AddTransferPass(name.c_str())
+            .SetInstanceLabel(i % 2 ? "Odd" : "Even")
             .NeverCull()
             .SetQueuePreference(RDGQueuePreference::ePreferAsyncCompute)
             .ClearTexture(texture, Color(0.f));
@@ -41,7 +42,9 @@ TEST_P(RDGDebugSnapshotTest, CompleteCaptureOwnsNamesAccessesAndCulledPassesAfte
     ASSERT_TRUE(snapshot.accepted);
     ASSERT_EQ(snapshot.passes.size(), 41u);
     EXPECT_EQ(snapshot.mode, std::get<1>(GetParam()) ? RDGDebugExecutionMode::Grouped : RDGDebugExecutionMode::Graphics);
+    EXPECT_EQ(snapshot.queued, std::get<0>(GetParam()) == RHIExecutionMode::eThreaded);
     EXPECT_FALSE(snapshot.passes[40].live);
+    EXPECT_EQ(snapshot.passes[40].retention, RDGRetention::eCulled);
     EXPECT_EQ(snapshot.passes[40].order, UINT32_MAX);
     EXPECT_FALSE(snapshot.passes[40].accesses.empty());
     EXPECT_FALSE(snapshot.dependencies.empty());
@@ -53,6 +56,10 @@ TEST_P(RDGDebugSnapshotTest, CompleteCaptureOwnsNamesAccessesAndCulledPassesAfte
     device->NextFrame();
     ASSERT_TRUE(graph.Reset());
     EXPECT_EQ(snapshot.passes[39].name, "LivePass39");
+    EXPECT_EQ(snapshot.passes[39].instanceLabel, "Odd");
+    EXPECT_EQ(snapshot.passes[39].retention, RDGRetention::eImportedWrite);
+    ASSERT_FALSE(snapshot.passes[39].contents.empty());
+    EXPECT_EQ(snapshot.passes[39].contents.front().intent, RDGContentEffect::eFullWrite);
     EXPECT_FALSE(snapshot.passes[39].versions.empty());
     EXPECT_EQ(snapshot.resources.size(), 2u);
     device->DestroyTexture(texture);

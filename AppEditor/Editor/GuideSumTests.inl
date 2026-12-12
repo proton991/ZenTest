@@ -29,7 +29,7 @@ public:
         ASSERT_NE(m_readback, nullptr);
         rc::ShaderProgramManager::GetInstance().StoreProgram(
             ZEN_NEW() rc::ComputeFileSP(&m_device, "GuideSumCheckSP", "VoxelGI/Calibration/guide_sum_check.comp.spv"));
-        rc::RenderGraph graph("GuideSumCheck");
+        rc::RenderGraph graph(m_device.GetRDGContext(), "GuideSumCheck");
         ASSERT_TRUE(graph.Begin());
         rc::RDGComputePassDesc pass;
         pass.SetShaderProgramName("GuideSumCheckSP");

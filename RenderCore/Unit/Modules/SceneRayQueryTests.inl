@@ -220,7 +220,7 @@ TEST_P(PortableAccelerationStructureGraphTest, BuildQueryAndRefitTrackNativeStru
     create.referencedStructures          = MakeVecView(&dependency, 1);
     RHIResourcePtr<RHIAccelerationStructure> tlas =
         RHIResourcePtr<RHIAccelerationStructure>::Adopt(rhi->CreateAccelerationStructure(create));
-    RenderGraph graph("PortableInstances");
+    RenderGraph graph(device->GetRDGContext(), "PortableInstances");
     ASSERT_TRUE(graph.Begin());
     graph.GetResourceManager()->ImportHostWrittenBuffer(input.Get());
     RHIAccelerationStructureGeometry geometry;
@@ -283,7 +283,7 @@ TEST_P(PortableAccelerationStructureGraphTest, BuildQueryAndRefitTrackNativeStru
 
     // The next graph refits an indirectly read BLAS while keeping its TLAS. Its
     // graphics build must follow the previous query, including on another queue.
-    RenderGraph refit("RefitNativeStructure");
+    RenderGraph refit(device->GetRDGContext(), "RefitNativeStructure");
     ASSERT_TRUE(refit.Begin());
     geometry.indexCount = 3;
     build.pDestination = build.pSource = blas.Get();
@@ -351,7 +351,7 @@ TEST_P(PortableAccelerationStructureGraphTest, StructuresShareOneMemoryBarrierPe
     create.referencedStructures = MakeVecView(structures);
     RHIResourcePtr<RHIAccelerationStructure> tlas =
         RHIResourcePtr<RHIAccelerationStructure>::Adopt(rhi->CreateAccelerationStructure(create));
-    RenderGraph graph("SharedMemoryBarrier");
+    RenderGraph graph(device->GetRDGContext(), "SharedMemoryBarrier");
     ASSERT_TRUE(graph.Begin());
     graph.GetResourceManager()->ImportHostWrittenBuffer(input.Get());
     RHIAccelerationStructureGeometry geometry;
@@ -494,7 +494,7 @@ TEST_P(SceneRayQueryCacheTest, DeclinedCandidatesReuseStorageAndRemainBudgeted)
         EXPECT_EQ(queries.GetGeneration(), 0u);
         // Preparation may flush uploads before a frame is declined. The cached
         // payload remains valid, without pretending that its TLAS was committed.
-        RenderGraph uploadsGraph("candidate_uploads");
+        RenderGraph uploadsGraph(device->GetRDGContext(), "candidate_uploads");
         ASSERT_TRUE(uploadsGraph.Begin());
         ASSERT_TRUE(uploadsGraph.End());
         ASSERT_TRUE(device->ExecuteRenderGraph(uploadsGraph));

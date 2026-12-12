@@ -102,7 +102,7 @@ TEST_P(UIRenderingNative, TextureGenerationsAndQueuedResourcesWithoutImGuiOrWind
     device.UpdateTexture(texture, MakeVecView(&region, 1), sizeof(white), white);
 
     {
-        rc::RenderGraph graph("NeutralUI");
+        rc::RenderGraph graph(device.GetRDGContext(), "NeutralUI");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -197,7 +197,7 @@ TEST_P(UIRenderingNative, BatchesDrawsAcrossImagesWithinTextureSlots)
     }
 
     {
-        rc::RenderGraph graph("BatchedUI");
+        rc::RenderGraph graph(device.GetRDGContext(), "BatchedUI");
 
         ASSERT_TRUE(graph.Begin());
 

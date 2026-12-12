@@ -6,7 +6,7 @@ TEST_F(RenderCoreTest, ResourceValuesKeepVersionsImmutableAndShareAllocationMeta
 
     std::fill(source->bytes.begin(), source->bytes.end(), uint8_t(91));
 
-    RenderGraph graph("resource_values");
+    RenderGraph graph(device->GetRDGContext(), "resource_values");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -147,7 +147,7 @@ TEST_F(RenderCoreTest, ResourceValuesKeepVersionsImmutableAndShareAllocationMeta
 
 TEST_F(RenderCoreTest, ResourceQueriesRejectReusedBuildSlotsWithoutChangingOutput)
 {
-    RenderGraph graph("reused_resource_storage");
+    RenderGraph graph(device->GetRDGContext(), "reused_resource_storage");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -234,7 +234,7 @@ TEST_F(RenderCoreTest, LogicalBuffersBindCopyAndExtractWithoutExposingPhysicalAl
 
     std::fill(source->bytes.begin(), source->bytes.end(), uint8_t(42));
 
-    RenderGraph graph("logical_buffers");
+    RenderGraph graph(device->GetRDGContext(), "logical_buffers");
 
     graph.Begin();
 
@@ -260,7 +260,7 @@ TEST_F(RenderCoreTest, LogicalBuffersBindCopyAndExtractWithoutExposingPhysicalAl
 
     ASSERT_TRUE(graph.End());
 
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
 
     ASSERT_TRUE(executor.Prepare(&graph));
 
@@ -318,7 +318,7 @@ TEST_F(RenderCoreTest, TransientStorageRequiresInitializationAndFullWriteIsExpli
         for (RDGContentGuarantee const contents :
              {RDGContentGuarantee::eNone, RDGContentGuarantee::eDiscard, RDGContentGuarantee::eFullWrite})
         {
-            RenderGraph graph("storage_initialization");
+            RenderGraph graph(device->GetRDGContext(), "storage_initialization");
 
             graph.Begin();
 
@@ -349,7 +349,7 @@ TEST_F(RenderCoreTest, TransientStorageRequiresInitializationAndFullWriteIsExpli
         }
     }
 
-    RenderGraph simultaneous("simultaneous_bindings");
+    RenderGraph simultaneous(device->GetRDGContext(), "simultaneous_bindings");
 
     simultaneous.Begin();
 
@@ -376,7 +376,7 @@ TEST_F(RenderCoreTest, LogicalAttachmentsValidateLoadStoreAndPartialClearContent
 
     for (int scenario = 0; scenario < 5; ++scenario)
     {
-        RenderGraph graph("attachment_contents");
+        RenderGraph graph(device->GetRDGContext(), "attachment_contents");
 
         graph.Begin();
 
@@ -425,7 +425,7 @@ TEST_F(RenderCoreTest, PartialAttachmentClearPreservesPreviouslyDefinedContents)
     {
         for (RHIRenderTargetLoadOp load : {RHIRenderTargetLoadOp::eClear, RHIRenderTargetLoadOp::eNone})
         {
-            RenderGraph graph("partial_clear_after_initialization");
+            RenderGraph graph(device->GetRDGContext(), "partial_clear_after_initialization");
 
             graph.Begin();
 
@@ -500,7 +500,7 @@ TEST_F(RenderCoreTest, UnknownContentWarningsSurviveRebuildWithoutRepeatingLogs)
 
     spdlog::set_default_logger(logger);
 
-    RenderGraph graph("warning_rebuild");
+    RenderGraph graph(device->GetRDGContext(), "warning_rebuild");
 
     for (uint32_t frame = 0; frame < 3; ++frame)
     {
@@ -543,7 +543,7 @@ TEST_F(RenderCoreTest, LogicalViewsTrackMipInitializationAndRejectExpiredResourc
 {
     CreateTestShaderProgram(device, "intent");
 
-    RenderGraph graph("view_contents");
+    RenderGraph graph(device->GetRDGContext(), "view_contents");
 
     graph.Begin();
 
@@ -622,7 +622,7 @@ TEST_F(RenderCoreTest, TextureExtractionRetainsOneOwnerAndNeverReturnsToTransien
 
     CreateTestShaderProgram(device, "intent");
 
-    RenderGraph graph("extract_texture");
+    RenderGraph graph(device->GetRDGContext(), "extract_texture");
 
     graph.Begin();
 
@@ -674,7 +674,7 @@ TEST_F(RenderCoreTest, TextureExtractionRetainsOneOwnerAndNeverReturnsToTransien
 
     EXPECT_EQ(output.Get()->GetRefCount(), 1u);
     {
-        RenderGraph reader("extracted_import");
+        RenderGraph reader(device->GetRDGContext(), "extracted_import");
 
         reader.Begin();
 
@@ -732,7 +732,7 @@ TEST_F(RenderCoreTest, ExtractionFailureCancellationAndDuplicateOwnershipDoNotPu
 
     for (int scenario = 0; scenario < 4; ++scenario)
     {
-        RenderGraph graph("extract_failure");
+        RenderGraph graph(device->GetRDGContext(), "extract_failure");
 
         graph.Begin();
 
@@ -770,7 +770,7 @@ TEST_F(RenderCoreTest, ExtractionFailureCancellationAndDuplicateOwnershipDoNotPu
 
         if (scenario == 3)
         {
-            RDGExecutor executor(device);
+            RDGExecutor executor(&device->GetRDGContext());
 
             ASSERT_TRUE(executor.Prepare(&graph));
 
@@ -791,7 +791,7 @@ TEST_F(RenderCoreTest, PooledPhysicalHistoryDoesNotInitializeANewLogicalResource
 {
     CreateTestShaderProgram(device, "intent");
 
-    RenderGraph graph("pool_contents");
+    RenderGraph graph(device->GetRDGContext(), "pool_contents");
 
     graph.Begin();
 
@@ -835,7 +835,7 @@ TEST_F(RenderCoreTest, ImportsDistinguishUnknownUndefinedAndDefinedContents)
     for (RDGImportContents const contract :
          {RDGImportContents::eUnknown, RDGImportContents::eUndefined, RDGImportContents::eDefined})
     {
-        RenderGraph graph("import_contract");
+        RenderGraph graph(device->GetRDGContext(), "import_contract");
 
         graph.Begin();
 
@@ -869,7 +869,7 @@ TEST_F(RenderCoreTest, ImportsDistinguishUnknownUndefinedAndDefinedContents)
         }
     }
 
-    RenderGraph conflicting("conflicting_import");
+    RenderGraph conflicting(device->GetRDGContext(), "conflicting_import");
 
     conflicting.Begin();
 
@@ -888,7 +888,7 @@ TEST_F(RenderCoreTest, ExternalTextureStateDrivesFirstBarrierWithoutPrepareSideE
 
     RHITexture* texture = Texture();
 
-    RenderGraph graph("external_state");
+    RenderGraph graph(device->GetRDGContext(), "external_state");
 
     graph.Begin();
 
@@ -912,7 +912,7 @@ TEST_F(RenderCoreTest, ExternalTextureStateDrivesFirstBarrierWithoutPrepareSideE
 
     ASSERT_TRUE(graph.End());
 
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
 
     ASSERT_TRUE(executor.Prepare(&graph));
 
@@ -942,7 +942,7 @@ TEST_F(RenderCoreTest, DiscardedContentsPersistAcrossGraphsAndCallbackFailureRol
 
     RHITexture* texture = Texture();
     {
-        RenderGraph discard("discard");
+        RenderGraph discard(device->GetRDGContext(), "discard");
 
         discard.Begin();
 
@@ -962,7 +962,7 @@ TEST_F(RenderCoreTest, DiscardedContentsPersistAcrossGraphsAndCallbackFailureRol
     }
 
     {
-        RenderGraph failed("failed_clear");
+        RenderGraph failed(device->GetRDGContext(), "failed_clear");
 
         failed.Begin();
 
@@ -978,7 +978,7 @@ TEST_F(RenderCoreTest, DiscardedContentsPersistAcrossGraphsAndCallbackFailureRol
         EXPECT_FALSE(device->ExecuteRenderGraph(failed));
     }
 
-    RenderGraph reader("read_discarded");
+    RenderGraph reader(device->GetRDGContext(), "read_discarded");
 
     reader.Begin();
 
@@ -1007,7 +1007,7 @@ TEST_F(RenderCoreTest, PartialUploadsCannotInitializeUntouchedBufferBytesOrTextu
 
     for (bool fullBase : {false, true})
     {
-        RenderGraph graph("partial_upload");
+        RenderGraph graph(device->GetRDGContext(), "partial_upload");
 
         graph.Begin();
 
@@ -1043,7 +1043,7 @@ TEST_F(RenderCoreTest, PartialUploadsCannotInitializeUntouchedBufferBytesOrTextu
         }
     }
 
-    RenderGraph bufferGraph("partial_buffer");
+    RenderGraph bufferGraph(device->GetRDGContext(), "partial_buffer");
 
     bufferGraph.Begin();
 
@@ -1095,7 +1095,7 @@ TEST_F(RenderCoreTest, ChunkedBufferUploadsTrackCoverageAcrossFlushes)
 
     EXPECT_EQ(buffer->bytes, (std::vector<uint8_t>(bytes.begin(), bytes.end())));
 
-    RenderGraph graph("uploaded_chunks");
+    RenderGraph graph(device->GetRDGContext(), "uploaded_chunks");
 
     graph.Begin();
 
@@ -1126,7 +1126,7 @@ TEST_F(RenderCoreTest, BufferCopyCoverageTracksHolesAndExactSourceBytes)
 
     for (uint32_t scenario = 0; scenario < 3; ++scenario)
     {
-        RenderGraph graph("copy_coverage");
+        RenderGraph graph(device->GetRDGContext(), "copy_coverage");
 
         graph.Begin();
 
@@ -1190,7 +1190,7 @@ TEST_F(RenderCoreTest, BufferTextureUploadsReadOnlyTheirDeclaredFootprint)
 
     for (uint64_t offset : {0u, 128u})
     {
-        RenderGraph graph("buffer_texture_footprint");
+        RenderGraph graph(device->GetRDGContext(), "buffer_texture_footprint");
 
         graph.Begin();
 
@@ -1247,7 +1247,7 @@ TEST_F(RenderCoreTest, PartialUnknownCopiesInvalidateOnlyOverwrittenBytes)
 
     TestBuffer* destination = Buffer();
 
-    RenderGraph writer("partial_unknown_overwrite");
+    RenderGraph writer(device->GetRDGContext(), "partial_unknown_overwrite");
 
     writer.Begin();
 
@@ -1263,7 +1263,7 @@ TEST_F(RenderCoreTest, PartialUnknownCopiesInvalidateOnlyOverwrittenBytes)
 
     for (uint64_t offset : {0u, 16u, 32u})
     {
-        RenderGraph reader("verify_coverage_after_overwrite");
+        RenderGraph reader(device->GetRDGContext(), "verify_coverage_after_overwrite");
 
         reader.Begin();
 
@@ -1326,7 +1326,7 @@ TEST_F(RenderCoreTest, ProducedElementReadsRequireProducerAndDoNotDefineUnusedCa
 
     for (uint32_t scenario = 0; scenario < 5; ++scenario)
     {
-        RenderGraph graph("produced_elements");
+        RenderGraph graph(device->GetRDGContext(), "produced_elements");
 
         graph.Begin();
 
@@ -1374,7 +1374,7 @@ TEST_F(RenderCoreTest, ProducedElementReadsRequireProducerAndDoNotDefineUnusedCa
         }
     }
 
-    RenderGraph textureGraph("invalid_stream_texture");
+    RenderGraph textureGraph(device->GetRDGContext(), "invalid_stream_texture");
 
     textureGraph.Begin();
 
@@ -1399,7 +1399,7 @@ TEST_F(RenderCoreTest, ProducedElementContractsCommitOnlyAfterSuccessfulRecordin
 
     for (bool fail : {true, false})
     {
-        RenderGraph producer("stream_producer");
+        RenderGraph producer(device->GetRDGContext(), "stream_producer");
 
         producer.Begin();
 
@@ -1418,7 +1418,7 @@ TEST_F(RenderCoreTest, ProducedElementContractsCommitOnlyAfterSuccessfulRecordin
 
         EXPECT_EQ(device->ExecuteRenderGraph(producer), !fail);
 
-        RenderGraph consumer("stream_consumer");
+        RenderGraph consumer(device->GetRDGContext(), "stream_consumer");
 
         consumer.Begin();
 
@@ -1467,7 +1467,7 @@ TEST_F(RenderCoreTest, ImportedCapabilitiesAreValidatedInsteadOfExpanded)
 
     RHITexture* texture = rhi->CreateTexture(textureInfo);
 
-    RenderGraph graph("capabilities");
+    RenderGraph graph(device->GetRDGContext(), "capabilities");
 
     graph.Begin();
 
@@ -1514,7 +1514,7 @@ TEST_F(RenderCoreTest, RecordedGraphRetainsImportsBeforeCompilationAndReleasesOn
 
     const uint64_t targetId                      = target->GetStableId();
 
-    RenderGraph graph("retained_imports");
+    RenderGraph graph(device->GetRDGContext(), "retained_imports");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1588,7 +1588,7 @@ TEST_F(RenderCoreTest, ExecutorWithoutRetirementDeviceRejectsRecording)
 
     TestBuffer* target = Buffer();
 
-    RenderGraph graph("missing_retirement_device");
+    RenderGraph graph(device->GetRDGContext(), "missing_retirement_device");
 
     graph.Begin();
 
@@ -1627,7 +1627,7 @@ TEST_F(RenderCoreTest, OwnerRetirementPreservesHazardsForGraphReplay)
 
     const uint64_t id  = buffer->GetStableId();
 
-    RenderGraph graph("retained_writer");
+    RenderGraph graph(device->GetRDGContext(), "retained_writer");
 
     graph.Begin();
 
@@ -1700,7 +1700,7 @@ TEST_F(RenderCoreTest, GraphRetainsViewsBackingTexturesAndSamplers)
 
     const uint64_t samplerId = sampler->GetStableId();
 
-    RenderGraph graph("retained_views");
+    RenderGraph graph(device->GetRDGContext(), "retained_views");
 
     graph.Begin();
 
@@ -1749,7 +1749,7 @@ TEST_F(RenderCoreTest, ResourceValuesRejectReuseAndForeignGraphsBeforeDereferenc
 
     RHITexture* texture = Texture();
 
-    RenderGraph first("first"), second("second");
+    RenderGraph first(device->GetRDGContext(), "first"), second(device->GetRDGContext(), "second");
 
     first.Begin();
 
@@ -1816,7 +1816,7 @@ TEST_F(RenderCoreTest, ResourceValuesRejectDestroyedGraphAtSameAddress)
 
     RHITexture* texture = Texture();
 
-    RenderGraph* first  = new (storage) RenderGraph("first_lifetime");
+    RenderGraph* first  = new (storage) RenderGraph(device->GetRDGContext(), "first_lifetime");
 
     first->Begin();
 
@@ -1824,7 +1824,7 @@ TEST_F(RenderCoreTest, ResourceValuesRejectDestroyedGraphAtSameAddress)
 
     first->~RenderGraph();
 
-    RenderGraph* second = new (storage) RenderGraph("second_lifetime");
+    RenderGraph* second = new (storage) RenderGraph(device->GetRDGContext(), "second_lifetime");
 
     second->Begin();
 
@@ -2409,7 +2409,7 @@ TEST_F(RenderCoreTest, BufferInitializationZeroFillsPaddingWithoutReadingPastCal
         EXPECT_TRUE(
             std::all_of(actual->bytes.begin() + input.size(), actual->bytes.end(), [](uint8_t value) { return value == 0; }));
 
-        RenderGraph reader("padded_buffer_read");
+        RenderGraph reader(device->GetRDGContext(), "padded_buffer_read");
 
         reader.Begin();
 

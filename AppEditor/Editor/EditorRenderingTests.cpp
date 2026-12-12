@@ -1,6 +1,6 @@
 #include "Math/Math.h"
 #include "Editor/Services/EditorController.h"
-#include "Graphics/RenderCore/V2/RenderGraph/RDGDebugSnapshot.h"
+#include "ZenRender/RDG/RDGDebugSnapshot.h"
 #include "Editor/Model/EditorText.h"
 #include "SyntheticEnvironment.h"
 #include "Graphics/RenderCore/V2/Renderer/DeferredLightingRenderer.h"
@@ -577,7 +577,7 @@ TEST_P(EditorRendering, SceneCompositorRetainsAndLetterboxesWithoutSceneWork)
     {
         const bool wide = frame % 2 == 0;
         ASSERT_TRUE(rc::ResizeSceneView(device, destination, wide ? 16 : 8, wide ? 8 : 16));
-        rc::RenderGraph graph("CompositorWithoutSceneWork");
+        rc::RenderGraph graph(device.GetRDGContext(), "CompositorWithoutSceneWork");
         ASSERT_TRUE(graph.Begin());
         if (frame == 0)
         {
@@ -2721,7 +2721,7 @@ TEST_P(EditorRendering, CameraLightChangesDirectPixelsWithoutSceneLights)
 
 HeapVector<uint8_t> ReadBallRadianceSlice(rc::RenderDevice& device, EditorController& editor)
 {
-    rc::RenderGraph graph("LightBallRadianceReadback");
+    rc::RenderGraph graph(device.GetRDGContext(), "LightBallRadianceReadback");
 
     EXPECT_TRUE(graph.Begin());
 

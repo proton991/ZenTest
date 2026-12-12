@@ -52,14 +52,14 @@ class RDGGroupRecordingTest : public RDGQueuePreferenceTest
 TEST_P(RDGGroupRecordingTest, ForeignBufferWaitRetainsIndependentLocalHazards)
 {
     TestBuffer* physical = Buffer();
-    RenderGraph graph("local_and_foreign_readers");
+    RenderGraph graph(device->GetRDGContext(), "local_and_foreign_readers");
     ASSERT_TRUE(graph.Begin());
     const RDGBuffer buffer = graph.GetResourceManager()->ImportHostWrittenBuffer(physical);
     AddScheduledBufferPass(graph, "compute_read", RHICommandContextType::eAsyncCompute, buffer);
     AddScheduledBufferPass(graph, "graphics_read", RHICommandContextType::eGraphics, buffer);
     AddScheduledBufferPass(graph, "compute_write", RHICommandContextType::eAsyncCompute, {}, buffer);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ConfigureGroupMetrics(executor);
     GroupAccess::Plan plan;
     ASSERT_TRUE(GroupAccess::Prepare(executor, graph, plan));
@@ -80,14 +80,14 @@ TEST_P(RDGGroupRecordingTest, ForeignBufferWaitRetainsIndependentLocalHazards)
 
 TEST_P(RDGGroupRecordingTest, GraphicsComputeGraphicsUsesExactGroupsAndQueuePools)
 {
-    RenderGraph graph("group_lists");
+    RenderGraph graph(device->GetRDGContext(), "group_lists");
     ASSERT_TRUE(graph.Begin());
     const RDGBuffer buffer = graph.GetResourceManager()->CreateBuffer(LogicalBuffer());
     AddScheduledBufferPass(graph, "graphics_write", RHICommandContextType::eGraphics, {}, buffer);
     AddScheduledBufferPass(graph, "compute_read", RHICommandContextType::eAsyncCompute, buffer);
     AddScheduledBufferPass(graph, "graphics_read", RHICommandContextType::eGraphics, buffer);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ConfigureGroupMetrics(executor);
     GroupAccess::Plan plan;
     ASSERT_TRUE(GroupAccess::Prepare(executor, graph, plan));
@@ -135,7 +135,7 @@ TEST_P(RDGGroupRecordingTest, GraphicsComputeGraphicsUsesExactGroupsAndQueuePool
 
 TEST_P(RDGGroupRecordingTest, LayoutTransitionHasOneOwnerAndNoForeignGraphicsScope)
 {
-    RenderGraph graph("layout_fanout");
+    RenderGraph graph(device->GetRDGContext(), "layout_fanout");
     ASSERT_TRUE(graph.Begin());
     const RDGTexture texture = graph.GetResourceManager()->CreateTexture(LogicalTexture());
     graph.AddTransferPass("graphics_clear").ClearTexture(texture, Color(0.f));
@@ -152,7 +152,7 @@ TEST_P(RDGGroupRecordingTest, LayoutTransitionHasOneOwnerAndNoForeignGraphicsSco
     reader.BindSampledTexture("texture", nullptr, texture);
     graph.AddComputePass(reader);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ConfigureGroupMetrics(executor);
     GroupAccess::Plan plan;
     ASSERT_TRUE(GroupAccess::Prepare(executor, graph, plan));
@@ -188,7 +188,7 @@ TEST_P(RDGGroupRecordingTest, LayoutTransitionHasOneOwnerAndNoForeignGraphicsSco
 
 TEST_P(RDGGroupRecordingTest, ClearStorageIndirectAndVertexScopesSurviveRecording)
 {
-    RenderGraph graph("voxel_hazards");
+    RenderGraph graph(device->GetRDGContext(), "voxel_hazards");
     ASSERT_TRUE(graph.Begin());
     const RDGTexture image  = graph.GetResourceManager()->CreateTexture(LogicalTexture());
     const RDGBuffer  buffer = graph.GetResourceManager()->CreateBuffer(LogicalBuffer());
@@ -211,7 +211,7 @@ TEST_P(RDGGroupRecordingTest, ClearStorageIndirectAndVertexScopesSurviveRecordin
     graphics.UseIndirectBuffer(buffer);
     graph.AddGraphicsPass(graphics);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ConfigureGroupMetrics(executor);
     GroupAccess::Plan plan;
     ASSERT_TRUE(GroupAccess::Prepare(executor, graph, plan));
@@ -245,7 +245,7 @@ TEST_P(RDGGroupRecordingTest, LaterCallbackFailureRollsBackEveryListAndPrivateSt
 {
     for (uint32_t failure : {1u, 2u})
     {
-        RenderGraph graph("group_rollback");
+        RenderGraph graph(device->GetRDGContext(), "group_rollback");
         ASSERT_TRUE(graph.Begin());
         TestBuffer*           physical     = Buffer();
         const RDGBuffer       buffer       = graph.GetResourceManager()->ImportBuffer(physical);
@@ -268,7 +268,7 @@ TEST_P(RDGGroupRecordingTest, LaterCallbackFailureRollsBackEveryListAndPrivateSt
         }
         RDGExtractedBuffer extraction = graph.GetResourceManager()->QueueBufferExtraction(buffer);
         ASSERT_TRUE(graph.End());
-        RDGExecutor executor(device);
+        RDGExecutor executor(&device->GetRDGContext());
         ConfigureGroupMetrics(executor);
         executor.GetResourceStateTracker().UpdateBufferState(
             physical, RHIAccessMode::eReadWrite, RHIFlags<RHIBufferUsageFlagBits>(RHIBufferUsageFlagBits::eStorageBuffer),
@@ -307,13 +307,13 @@ TEST_P(RDGGroupRecordingTest, WrongContextOrRepeatedListFailsBeforeCallbacks)
 {
     for (bool duplicate : {false, true})
     {
-        RenderGraph graph("invalid_group_lists");
+        RenderGraph graph(device->GetRDGContext(), "invalid_group_lists");
         ASSERT_TRUE(graph.Begin());
         const RDGBuffer buffer = graph.GetResourceManager()->CreateBuffer(LogicalBuffer());
         AddScheduledBufferPass(graph, "write", RHICommandContextType::eGraphics, {}, buffer);
         AddScheduledBufferPass(graph, "read", RHICommandContextType::eAsyncCompute, buffer);
         ASSERT_TRUE(graph.End());
-        RDGExecutor executor(device);
+        RDGExecutor executor(&device->GetRDGContext());
         ConfigureGroupMetrics(executor);
         GroupAccess::Plan plan;
         ASSERT_TRUE(GroupAccess::Prepare(executor, graph, plan));
@@ -340,12 +340,12 @@ TEST_P(RDGGroupRecordingTest, MissingOrInvalidInitialProvenanceIsRejectedBeforeR
     for (uint32_t scenario : {0u, 1u, 2u})
     {
         TestBuffer* physical = Buffer();
-        RenderGraph graph("initial_queue_validation");
+        RenderGraph graph(device->GetRDGContext(), "initial_queue_validation");
         ASSERT_TRUE(graph.Begin());
         const RDGBuffer buffer = graph.GetResourceManager()->ImportHostWrittenBuffer(physical);
         AddScheduledBufferPass(graph, "read", RHICommandContextType::eAsyncCompute, buffer);
         ASSERT_TRUE(graph.End());
-        RDGExecutor executor(device);
+        RDGExecutor executor(&device->GetRDGContext());
         ConfigureGroupMetrics(executor);
         executor.GetResourceStateTracker().UpdateBufferState(
             physical, RHIAccessMode::eReadWrite, RHIFlags<RHIBufferUsageFlagBits>(RHIBufferUsageFlagBits::eStorageBuffer),
@@ -369,13 +369,13 @@ TEST_P(RDGGroupRecordingTest, GraphicsFallbackRebuildsOrdinaryBarriers)
 {
     TestBuffer* physical             = Buffer();
     physical->asyncComputeAccessible = false;
-    RenderGraph graph("graphics_fallback_barriers");
+    RenderGraph graph(device->GetRDGContext(), "graphics_fallback_barriers");
     ASSERT_TRUE(graph.Begin());
     const RDGBuffer buffer = graph.GetResourceManager()->ImportBuffer(physical);
     AddScheduledBufferPass(graph, "graphics_write", RHICommandContextType::eGraphics, {}, buffer);
     AddScheduledBufferPass(graph, "preferred_read", RHICommandContextType::eAsyncCompute, buffer);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ConfigureGroupMetrics(executor);
     GroupAccess::Plan plan;
     ASSERT_TRUE(GroupAccess::Prepare(executor, graph, plan));
@@ -394,14 +394,14 @@ TEST_P(RDGGroupRecordingTest, GraphicsFallbackRebuildsOrdinaryBarriers)
 TEST_P(RDGGroupRecordingTest, InitialQueueHistoryIsPreservedAcrossForeignOverwrite)
 {
     TestBuffer* physical = Buffer();
-    RenderGraph graph("external_graphics_compute_graphics");
+    RenderGraph graph(device->GetRDGContext(), "external_graphics_compute_graphics");
     ASSERT_TRUE(graph.Begin());
     const RDGBuffer buffer = graph.GetResourceManager()->ImportBuffer(physical);
     AddScheduledBufferPass(graph, "compute_write", RHICommandContextType::eAsyncCompute, {}, buffer);
     AddScheduledBufferPass(graph, "graphics_read", RHICommandContextType::eGraphics, buffer);
     RDGExtractedBuffer extraction = graph.GetResourceManager()->QueueBufferExtraction(buffer);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ConfigureGroupMetrics(executor);
     executor.GetResourceStateTracker().UpdateBufferState(
         physical, RHIAccessMode::eReadWrite, RHIFlags<RHIBufferUsageFlagBits>(RHIBufferUsageFlagBits::eStorageBuffer),
@@ -423,12 +423,12 @@ TEST_P(RDGGroupRecordingTest, RefreshAfterGraphicsHistoryReassignsTransferAndReb
 {
     TestBuffer* source = Buffer();
     TestBuffer* target = Buffer();
-    RenderGraph graph("refresh_group_barriers");
+    RenderGraph graph(device->GetRDGContext(), "refresh_group_barriers");
     ASSERT_TRUE(graph.Begin());
     graph.AddTransferPass("copy").CopyBuffer(graph.GetResourceManager()->ImportHostWrittenBuffer(source),
                                              graph.GetResourceManager()->ImportBuffer(target), {0, 0, 64});
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ConfigureGroupMetrics(executor);
     GroupAccess::Plan plan;
     ASSERT_TRUE(GroupAccess::Prepare(executor, graph, plan));
@@ -481,7 +481,7 @@ TEST_P(RDGGroupQueueTest, AcceptedUploadUsesLocalBarrierForAliasAndWaitForDistin
     const bool  alias    = std::get<1>(GetParam());
     TestBuffer* physical = Buffer();
     RHITexture* image    = Texture();
-    RenderGraph graph("accepted_upload_to_compute");
+    RenderGraph graph(device->GetRDGContext(), "accepted_upload_to_compute");
     ASSERT_TRUE(graph.Begin());
     const RDGBuffer    buffer  = graph.GetResourceManager()->ImportBuffer(physical, RDGImportContents::eDefined);
     const RDGTexture   texture = graph.GetResourceManager()->ImportTexture(image, RDGImportContents::eDefined);
@@ -491,7 +491,7 @@ TEST_P(RDGGroupQueueTest, AcceptedUploadUsesLocalBarrierForAliasAndWaitForDistin
     pass.BindStorageImage("image", texture);
     graph.AddComputePass(pass);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ConfigureGroupMetrics(executor);
     executor.GetResourceStateTracker().UpdateBufferState(
         physical, RHIAccessMode::eReadWrite, RHIFlags<RHIBufferUsageFlagBits>(RHIBufferUsageFlagBits::eTransferDstBuffer),
@@ -530,7 +530,7 @@ TEST_P(RDGGroupQueueTest, ScheduledTransferComputeAliasesKeepSubmissionOrderAndB
     TestBuffer* source = Buffer();
     TestBuffer* first  = Buffer();
     TestBuffer* second = Buffer();
-    RenderGraph graph("scheduled_copy_groups");
+    RenderGraph graph(device->GetRDGContext(), "scheduled_copy_groups");
     ASSERT_TRUE(graph.Begin());
     RDGResourceManager* resources    = graph.GetResourceManager();
     const RDGBuffer     input        = resources->ImportHostWrittenBuffer(source);
@@ -541,7 +541,7 @@ TEST_P(RDGGroupQueueTest, ScheduledTransferComputeAliasesKeepSubmissionOrderAndB
         .SetQueuePreference(RDGQueuePreference::ePreferAsyncCompute)
         .CopyBuffer(intermediate, output, {0, 0, 64});
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ConfigureGroupMetrics(executor);
     GroupAccess::Plan plan;
     ASSERT_TRUE(GroupAccess::Prepare(executor, graph, plan));

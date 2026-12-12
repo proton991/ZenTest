@@ -12,7 +12,7 @@ protected:
 
     void FlushUploads()
     {
-        RenderGraph graph("ring_uploads");
+        RenderGraph graph(device->GetRDGContext(), "ring_uploads");
         ASSERT_TRUE(graph.Begin());
         ASSERT_TRUE(graph.End());
         ASSERT_TRUE(device->ExecuteRenderGraph(graph));

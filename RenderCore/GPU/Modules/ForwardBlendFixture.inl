@@ -173,7 +173,7 @@ struct ForwardBlendSceneFixture
 
 void ReadForwardBlendPixels(RenderDevice& device, RHITexture* color, RHIBuffer* packed, RHIBuffer* readback)
 {
-    RenderGraph graph("ForwardBlendParityReadback");
+    RenderGraph graph(device.GetRDGContext(), "ForwardBlendParityReadback");
     ASSERT_TRUE(graph.Begin());
     RDGComputePassDesc pass;
     pass.SetShaderProgramName("CaptureFrameSP");

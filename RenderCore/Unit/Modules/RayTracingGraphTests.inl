@@ -97,7 +97,7 @@ TEST_P(RDGRayTracingTest, RayTracingUsesReflectedStagesAsyncQueuesAndIndependent
     argumentInfo.usageFlags.SetFlags(RHIBufferUsageFlagBits::eIndirectBuffer, RHIBufferUsageFlagBits::eDeviceAddress);
     RHIBuffer* arguments = device->CreateBuffer(argumentInfo);
     ASSERT_NE(arguments, nullptr);
-    RenderGraph graph("rt_graph");
+    RenderGraph graph(device->GetRDGContext(), "rt_graph");
     ASSERT_TRUE(graph.Begin());
     RDGComputePassDesc producer = IntentPass("producer");
     producer.BindStorageBuffer("write_buffer", input, RDGContentGuarantee::eFullWrite);

@@ -46,7 +46,7 @@ TEST_P(RDGScheduledSubmissionTest, FrameSubmitsIndependentPrefixComputeAndConsum
 
 TEST_P(RDGScheduledSubmissionTest, LaterRecordingFailurePublishesNoGroupsOrExtraction)
 {
-    RenderGraph graph("recording_rollback");
+    RenderGraph graph(device->GetRDGContext(), "recording_rollback");
     ASSERT_TRUE(graph.Begin());
     const RDGBuffer    output   = graph.GetResourceManager()->CreateBuffer(LogicalBuffer());
     RDGComputePassDesc producer = IntentPass();

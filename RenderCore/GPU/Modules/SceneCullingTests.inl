@@ -99,7 +99,7 @@ TEST_P(RasterComputeGPUTest, SceneFrustumCullWritesConservativeCommandsWithinThe
                 const glm::uvec4 range(first, population == 3 ? 0 : count, 0, 0);
                 const uint32_t   groupCount = (count + ZEN_SCENE_CULL_GROUP_SIZE - 1) / ZEN_SCENE_CULL_GROUP_SIZE;
                 const glm::uvec3 groups     = cameraPose == 0 ? glm::uvec3(1, groupCount, 1) : glm::uvec3(1, 1, groupCount);
-                RenderGraph      graph("SceneFrustumCullReadback");
+                RenderGraph      graph(device->GetRDGContext(), "SceneFrustumCullReadback");
                 ASSERT_TRUE(graph.Begin());
                 graph.GetResourceManager()->ImportHostWrittenBuffer(input);
                 if (population == 0)

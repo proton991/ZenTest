@@ -81,6 +81,7 @@ def git_revisions() -> dict[str, dict[str, str]]:
         'ZenEngine': ZEN_ENGINE_ROOT,
         'ZenTest': ZEN_TEST_ROOT,
         'ZenRHI': ZEN_ENGINE_ROOT / 'ZenRHI',
+        'ZenRender': ZEN_ENGINE_ROOT / 'ZenRender',
         'ZenFoundation': ZEN_ENGINE_ROOT / 'ZenFoundation',
         'ZenAssetProcessor': ZEN_ENGINE_ROOT / 'ZenAssetProcessor',
     }

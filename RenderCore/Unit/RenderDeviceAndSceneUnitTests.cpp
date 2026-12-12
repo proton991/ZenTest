@@ -16,7 +16,7 @@ TEST_F(RenderCoreTest, ShaderReplacementInvalidatesRecordedAndCompiledGraphs)
 
             const uint64_t oldId   = program->GetShader()->GetStableId();
 
-            RenderGraph graph("reload");
+            RenderGraph graph(device->GetRDGContext(), "reload");
 
             graph.Begin();
 
@@ -503,7 +503,7 @@ TEST_F(RenderCoreTest, FirstBufferWritesSkipEmptyBarriersButKeepLaterDependencie
         buffers[i] = rhi->CreateBuffer(info);
     }
 
-    RenderGraph graph("new_buffers");
+    RenderGraph graph(device->GetRDGContext(), "new_buffers");
 
     graph.Begin();
 
@@ -568,7 +568,7 @@ TEST_F(RenderCoreTest, TextureClearsRequireGraphicsCapability)
 {
     RHITexture* texture = Texture();
 
-    RenderGraph graph("clear_only");
+    RenderGraph graph(device->GetRDGContext(), "clear_only");
 
     graph.Begin();
 
@@ -603,7 +603,7 @@ TEST_F(RenderCoreTest, VoxelOwnersResetBeforeFirstAndRequestedVoxelizations)
 
     CreateTestShaderProgram(device, "owner_writer");
 
-    RenderGraph graph("voxel_volume_lifecycle");
+    RenderGraph graph(device->GetRDGContext(), "voxel_volume_lifecycle");
 
     for (int frame = 0; frame < 3; ++frame)
     {

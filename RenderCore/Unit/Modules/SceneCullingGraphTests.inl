@@ -227,7 +227,7 @@ TEST_F(RenderCoreTest, CulledGBufferGraphReportsCapabilityLimitAndDisabledFallba
     // Hybrid receivers add a varying past the guaranteed components.
     HybridGIRenderer      receiver(device);
     SceneCullingDrawCache hybridCache;
-    RenderGraph           hybridGraph("CulledHybridVaryingLimit");
+    RenderGraph           hybridGraph(device->GetRDGContext(), "CulledHybridVaryingLimit");
     RDGGraphicsPassDesc   hybridPass;
     for (uint32_t stage = 0; stage < 2; ++stage)
     {
@@ -332,7 +332,7 @@ TEST_F(RenderCoreTest, CulledGBufferMaterialBatchesPreserveDrawRecordsAndOrdered
         rhi->info.supportMultiDrawIndirect = mode != 2;
         rhi->graphics.indirectDrawCalls.clear();
         rhi->graphics.pushConstants.clear();
-        RenderGraph graph("MaterialCullingBatches");
+        RenderGraph graph(device->GetRDGContext(), "MaterialCullingBatches");
         ASSERT_TRUE(graph.Begin());
         RDGGraphicsPassDesc pass = SceneCullMaterialGraphPass(scene, sampler, viewport.depth);
         ASSERT_EQ(AddCulledGBufferPass(*device, cache, graph, pass, scene, nullptr, mode == 1).status,

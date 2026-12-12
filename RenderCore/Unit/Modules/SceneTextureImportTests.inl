@@ -481,7 +481,7 @@ TEST_F(RenderCoreTest, SceneRetiresArrayPageOnceAfterItsGraphAndGPUUsesComplete)
     SceneData      data{};
     data.pScene = &source;
     RenderScene scene(device, data);
-    RenderGraph graph("array_lifetime");
+    RenderGraph graph(device->GetRDGContext(), "array_lifetime");
     ASSERT_TRUE(graph.Begin());
     graph.AddTransferPass("touch_array").ClearTexture(image, Color(0.f));
     ASSERT_TRUE(graph.End());
@@ -575,7 +575,7 @@ TEST_F(RenderCoreTest, BlockCopyValidationRejectsUnalignedAndTruncatedBlocks)
             {
                 region.bufferOffset = 4;
             }
-            RenderGraph graph("bc7_copy_validation");
+            RenderGraph graph(device->GetRDGContext(), "bc7_copy_validation");
             ASSERT_TRUE(graph.Begin());
             graph.AddTransferPass("upload").CopyBufferToTexture(buffer, texture, region);
             EXPECT_EQ(graph.End(), scenario == 0);
@@ -597,7 +597,7 @@ TEST_F(RenderCoreTest, BlockPoolBudgetIncludesMinimumBlocksForSmallMipsAndLayers
 {
     for (DataFormat format : {DataFormat::eBC4UNORMBlock, DataFormat::eBC5UNORMBlock, DataFormat::eBC7UNORMBlock})
     {
-        RenderGraph graph("bc7_budget");
+        RenderGraph graph(device->GetRDGContext(), "bc7_budget");
         ASSERT_TRUE(graph.Begin());
         RDGResourceManager* resources      = graph.GetResourceManager();
         RDGTextureDesc      desc           = LogicalTexture(3);

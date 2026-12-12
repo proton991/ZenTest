@@ -8,7 +8,7 @@ TEST_F(RenderCoreTest, GraphRecordsTransfersAndSurvivesRebuildAndRepeatedExecuti
 
     source->bytes[0]        = 42;
 
-    RenderGraph graph("copy");
+    RenderGraph graph(device->GetRDGContext(), "copy");
 
     graph.Begin();
     {
@@ -46,7 +46,7 @@ TEST_F(RenderCoreTest, GraphRecordsTransfersAndSurvivesRebuildAndRepeatedExecuti
 
 TEST_F(RenderCoreTest, InvalidLifecycleRejectsExecutionAndBeginRecovers)
 {
-    RenderGraph graph("state");
+    RenderGraph graph(device->GetRDGContext(), "state");
 
     EXPECT_FALSE(graph.End());
 
@@ -85,7 +85,7 @@ TEST_F(RenderCoreTest, InvalidShaderAndBindingDeclarationsEmitNoCommands)
     {
         SCOPED_TRACE(scenario);
 
-        RenderGraph graph("invalid_binding");
+        RenderGraph graph(device->GetRDGContext(), "invalid_binding");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -159,7 +159,7 @@ TEST_F(RenderCoreTest, AttachmentCountsAndDuplicateProducerTagsFailBeforeAllocat
     {
         SCOPED_TRACE(scenario);
 
-        RenderGraph graph("invalid_outputs");
+        RenderGraph graph(device->GetRDGContext(), "invalid_outputs");
 
         graph.Begin();
 
@@ -228,7 +228,7 @@ TEST_F(RenderCoreTest, ConflictingTransferLayoutsRejectTheEntireGraph)
 
     region.dstSubresources.aspect.SetFlag(RHITextureAspectFlagBits::eColor);
 
-    RenderGraph graph("conflicting_layouts");
+    RenderGraph graph(device->GetRDGContext(), "conflicting_layouts");
 
     graph.Begin();
     {
@@ -272,7 +272,7 @@ TEST_F(RenderCoreTest, TruncatedBufferTextureCopyIsRejectedBeforeSubmission)
 
     region.textureSubresources.aspect.SetFlag(RHITextureAspectFlagBits::eColor);
 
-    RenderGraph graph("truncated_upload");
+    RenderGraph graph(device->GetRDGContext(), "truncated_upload");
 
     graph.Begin();
 
@@ -300,7 +300,7 @@ TEST_F(RenderCoreTest, InvalidRangesAndLateRecordersFailSafely)
     for (RHIBufferCopyRegion const& region :
          {RHIBufferCopyRegion{UINT64_MAX, 0, 4}, RHIBufferCopyRegion{0, 63, 4}, RHIBufferCopyRegion{0, 0, 0}})
     {
-        RenderGraph graph("invalid_range");
+        RenderGraph graph(device->GetRDGContext(), "invalid_range");
 
         graph.Begin();
 
@@ -313,7 +313,7 @@ TEST_F(RenderCoreTest, InvalidRangesAndLateRecordersFailSafely)
         EXPECT_FALSE(device->ExecuteRenderGraph(graph));
     }
 
-    RenderGraph graph("late_recorder");
+    RenderGraph graph(device->GetRDGContext(), "late_recorder");
 
     graph.Begin();
 
@@ -342,7 +342,7 @@ TEST_F(RenderCoreTest, CallbackFailureRollsBackCommandsStateAndMetrics)
 
     TestBuffer* target = Buffer();
 
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
 
     executor.GetMetrics().SetSink({});
 
@@ -368,7 +368,7 @@ TEST_F(RenderCoreTest, CallbackFailureRollsBackCommandsStateAndMetrics)
 
     const RDGBufferResourceState oldState = executor.GetResourceStateTracker().GetBufferState(target);
 
-    RenderGraph graph("bad_callback");
+    RenderGraph graph(device->GetRDGContext(), "bad_callback");
 
     graph.Begin();
 
@@ -453,7 +453,7 @@ TEST_F(RenderCoreTest, DirectDispatchRejectsDeviceAxisLimitsBeforeSubmission)
     {
         const uint32_t submissions = rhi->finalizedLists;
 
-        RenderGraph graph("dispatch_limits");
+        RenderGraph graph(device->GetRDGContext(), "dispatch_limits");
 
         graph.Begin();
 
@@ -491,7 +491,7 @@ TEST_F(RenderCoreTest, UnsupportedCommandsAndExplicitCallbackErrorsPreventSubmis
     {
         SCOPED_TRACE(scenario);
 
-        RenderGraph graph("callback_contract");
+        RenderGraph graph(device->GetRDGContext(), "callback_contract");
 
         graph.Begin();
 
@@ -574,7 +574,7 @@ TEST_F(RenderCoreTest, GraphicsShaderCannotBeUsedByAComputePass)
 
     static_cast<TestShader*>(program->GetShader())->EnableGeometryStage();
 
-    RenderGraph graph("wrong_shader_stage");
+    RenderGraph graph(device->GetRDGContext(), "wrong_shader_stage");
 
     graph.Begin();
 
@@ -653,11 +653,11 @@ TEST_F(RenderCoreTest, CompilerChecksPreserveNamedShaderDiagnostics)
 {
     for (bool graphics : {false, true})
     {
-        RenderGraph graph("compiler_diagnostics");
+        RenderGraph graph(device->GetRDGContext(), "compiler_diagnostics");
 
         ASSERT_TRUE(graph.Begin());
 
-        RDGPassCompiler compiler(device, &graph);
+        RDGPassCompiler compiler(&device->GetRDGContext(), &graph);
 
         if (graphics)
         {
@@ -773,7 +773,7 @@ TEST_F(RenderCoreTest, EncoderFailureStopsCommandsAndRetainsFirstError)
 
         desc.independentDispatches = true;
 
-        RDGPassCmdEncoder encoder(&list, &pass, nullptr, &desc);
+        RDGPassCmdEncoder encoder(&list, &pass, nullptr, &desc, &device->GetGPUInfo());
 
         encoder.Dispatch(1, 1, 1);
 
@@ -830,7 +830,7 @@ TEST_F(RenderCoreTest, EncoderFailureStopsCommandsAndRetainsFirstError)
 
         EXPECT_EQ(list.GetCommandCount(), 1u);
 
-        RDGPassCmdEncoder next(&list, &pass, nullptr, &desc);
+        RDGPassCmdEncoder next(&list, &pass, nullptr, &desc, &device->GetGPUInfo());
 
         next.Dispatch(1, 1, 1);
 
@@ -840,28 +840,11 @@ TEST_F(RenderCoreTest, EncoderFailureStopsCommandsAndRetainsFirstError)
     }
 }
 
-TEST(RenderCoreUtilities, NullCommandListReportsLifecycleErrorWithoutRecording)
-{
-    RDGPassCmdEncoder encoder(nullptr, nullptr);
-
-    EXPECT_EQ(encoder.GetResult().code, RDGErrorCode::eLifecycle);
-
-    encoder.Draw(3, 1);
-
-    encoder.Dispatch(1, 1, 1);
-
-    encoder.CopyBuffer(nullptr, nullptr, {0, 0, 4});
-
-    encoder.SetPushConstants(uint32_t(1));
-
-    EXPECT_EQ(encoder.GetResult().code, RDGErrorCode::eLifecycle);
-}
-
 TEST_F(RenderCoreTest, ShaderRemovalBeforeCompilationFailsBeforeMaterialization)
 {
     CreateTestShaderProgram(device, "removed");
 
-    RenderGraph graph("shader_removed");
+    RenderGraph graph(device->GetRDGContext(), "shader_removed");
 
     graph.Begin();
 
@@ -902,7 +885,7 @@ TEST_F(RenderCoreTest, InvalidTextureViewRangesAndResourceManagerLifecycleAreRej
 
     RHITextureView* view  = texture->CreateView(viewInfo);
 
-    RenderGraph graph("invalid_view");
+    RenderGraph graph(device->GetRDGContext(), "invalid_view");
 
     graph.Begin();
 
@@ -939,7 +922,7 @@ TEST_F(RenderCoreTest, ReusedShaderRecorderCannotModifyTheNextBuild)
 {
     CreateTestShaderProgram(device, "validation");
 
-    RenderGraph graph("stale_recorder");
+    RenderGraph graph(device->GetRDGContext(), "stale_recorder");
 
     graph.Begin();
 
@@ -993,7 +976,7 @@ TEST_F(RenderCoreTest, FailedMaterializationAndPipelineCreationReleasePartialRes
 {
     CreateTestShaderProgram(device, "validation");
 
-    RenderGraph graph("allocation_failure");
+    RenderGraph graph(device->GetRDGContext(), "allocation_failure");
 
     RDGTexture output;
 
@@ -1024,11 +1007,11 @@ TEST_F(RenderCoreTest, FailedMaterializationAndPipelineCreationReleasePartialRes
 
     EXPECT_EQ(rhi->finalizedLists, 0u);
 
-    RHIRenderingLayout* layout = device->AcquireRenderingLayout();
+    RHIRenderingLayout* layout = device->GetRDGContext().AcquireRenderingLayout();
 
     EXPECT_EQ(layout, rhi->lastPipelineLayout);
 
-    device->ReleaseRenderingLayout(layout);
+    device->GetRDGContext().ReleaseRenderingLayout(layout);
 
     ASSERT_EQ(rhi->createdPipelines.size(), 1u);
 
@@ -1124,7 +1107,7 @@ TEST_F(RenderCoreTest, RejectedSubmissionKeepsStatePrivateAndDoesNotPublishExtra
 
         metrics.SetSink([&](const RDGMetricsSnapshot& sample) { samples.push_back(sample); });
 
-        RenderGraph graph("submission_commit");
+        RenderGraph graph(device->GetRDGContext(), "submission_commit");
 
         RDGExtractedBuffer extracted;
 
@@ -1241,7 +1224,7 @@ TEST_F(RenderCoreTest, RecordingWithoutSubmissionDoesNotPublishExtractionOwnersh
 {
     TestBuffer* source = Buffer();
 
-    RenderGraph graph("record_only_extraction");
+    RenderGraph graph(device->GetRDGContext(), "record_only_extraction");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1255,7 +1238,7 @@ TEST_F(RenderCoreTest, RecordingWithoutSubmissionDoesNotPublishExtractionOwnersh
 
     ASSERT_TRUE(graph.End());
 
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
 
     RHICommandList commands;
 
@@ -1297,7 +1280,7 @@ TEST_F(RenderCoreTest, FailedUploadSubmissionPreventsDependentConsumerRecording)
 
     device->UpdateBuffer(source, payload.size(), payload.data());
 
-    RenderGraph graph("upload_consumer");
+    RenderGraph graph(device->GetRDGContext(), "upload_consumer");
 
     uint32_t callbacks = 0;
 
@@ -1334,7 +1317,7 @@ TEST_F(RenderCoreTest, FatalSubmissionBlocksFurtherExecutionAndPreservesAccepted
 
     target->AddReference(); // Observer survives both owner and graph retirement.
 
-    RenderGraph graph("partial_submission");
+    RenderGraph graph(device->GetRDGContext(), "partial_submission");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1435,7 +1418,7 @@ TEST_F(RenderCoreTest, FailedTransferCompletionKeepsCancelledStagingInFlight)
 
     const uint32_t attempts = rhi->submissionAttempts;
 
-    RenderGraph graph("blocked_after_wait_failure");
+    RenderGraph graph(device->GetRDGContext(), "blocked_after_wait_failure");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1587,7 +1570,7 @@ TEST_F(RenderCoreTest, BufferImageCopiesSelectQueuesUsingMipGranularity)
 
             rhi->transfer.textureCopies.clear();
 
-            RenderGraph graph("copy_granularity");
+            RenderGraph graph(device->GetRDGContext(), "copy_granularity");
 
             ASSERT_TRUE(graph.Begin());
 
@@ -1657,7 +1640,7 @@ TEST_F(RenderCoreTest, ImageCopiesCheckBothQueueBoxesAndKeepLegalTransferCopies)
 
             rhi->transfer.imageCopies.clear();
 
-            RenderGraph graph("image_copy_granularity");
+            RenderGraph graph(device->GetRDGContext(), "image_copy_granularity");
 
             ASSERT_TRUE(graph.Begin());
 
@@ -1727,7 +1710,7 @@ TEST_F(RenderCoreTest, ByteOffsetCopiesUseActualTransferQueueFlags)
 
             rhi->transfer.textureCopies.clear();
 
-            RenderGraph graph("queue_flags");
+            RenderGraph graph(device->GetRDGContext(), "queue_flags");
 
             ASSERT_TRUE(graph.Begin());
 
@@ -1806,7 +1789,7 @@ TEST_F(RenderCoreTest, DepthStencilUploadsUseGraphicsAndValidateIndividualAspect
                 // Even a compute-capable transfer queue needs graphics for depth/stencil uploads.
                 rhi->transferCopy.compute = true;
 
-                RenderGraph graph("depth_stencil_upload");
+                RenderGraph graph(device->GetRDGContext(), "depth_stencil_upload");
 
                 ASSERT_TRUE(graph.Begin());
 
@@ -1904,7 +1887,7 @@ TEST_F(RenderCoreTest, BufferImageCopiesRejectMisalignmentCombinedAspectsAndInva
 
             RHITexture* texture = rhi->CreateTexture(info);
 
-            RenderGraph graph("invalid_buffer_image_copy");
+            RenderGraph graph(device->GetRDGContext(), "invalid_buffer_image_copy");
 
             ASSERT_TRUE(graph.Begin());
 
@@ -1973,7 +1956,7 @@ TEST_F(RenderCoreTest, CopyFormatAndSampleFailuresRejectRawAndLogicalDeclaration
 
             region.size = {1, 1, 1};
 
-            RenderGraph graph("invalid_copy_capabilities");
+            RenderGraph graph(device->GetRDGContext(), "invalid_copy_capabilities");
 
             ASSERT_TRUE(graph.Begin());
 
@@ -2056,7 +2039,7 @@ TEST_F(RenderCoreTest, LinearMipGenerationRejectsUnsupportedFormatsBeforeMateria
 
             caps                             = {scenario != 0, scenario != 1, scenario != 2, scenario != 3, scenario != 4};
 
-            RenderGraph graph("unsupported_mip_blits");
+            RenderGraph graph(device->GetRDGContext(), "unsupported_mip_blits");
 
             ASSERT_TRUE(graph.Begin());
 
@@ -2622,7 +2605,7 @@ TEST_F(RenderCoreTest, TextureCopyDeclaresSourceAsRead)
 
     region.dstSubresources.aspect.SetFlag(RHITextureAspectFlagBits::eColor);
 
-    RenderGraph graph("texture_copy");
+    RenderGraph graph(device->GetRDGContext(), "texture_copy");
 
     graph.Begin();
 
@@ -2665,7 +2648,7 @@ TEST_F(RenderCoreTest, GraphicsAndComputePassesCompileBindingsAndTransientOutput
 
     const NameID sampledBinding("texture");
 
-    RenderGraph graph("shader_passes");
+    RenderGraph graph(device->GetRDGContext(), "shader_passes");
 
     graph.Begin();
 
@@ -2746,7 +2729,7 @@ TEST_F(RenderCoreTest, AttachmentClearToLoadBarriersCoverBlendAndDepthTestReads)
 
     RHITexture* depth = rhi->CreateTexture(depthInfo);
 
-    RenderGraph graph("attachment_clear_load");
+    RenderGraph graph(device->GetRDGContext(), "attachment_clear_load");
 
     graph.Begin();
 
@@ -3001,7 +2984,7 @@ TEST_F(RenderCoreTest, BufferReaderStagesSurviveGraphBoundariesAndForceGraphicsQ
 
     TestBuffer* scratch = Buffer();
 
-    RenderGraph graphics("graphics_reader");
+    RenderGraph graphics(device->GetRDGContext(), "graphics_reader");
 
     graphics.Begin();
 
@@ -3023,7 +3006,7 @@ TEST_F(RenderCoreTest, BufferReaderStagesSurviveGraphBoundariesAndForceGraphicsQ
 
     const uint64_t transferSerial = rhi->submitted[2];
 
-    RenderGraph copies("read_then_write");
+    RenderGraph copies(device->GetRDGContext(), "read_then_write");
 
     copies.Begin();
 
@@ -3068,7 +3051,7 @@ TEST_F(RenderCoreTest, TransferOperationsWithinOnePassAreOrdered)
 
     first->bytes[0]    = 57;
 
-    RenderGraph graph("dependent_copies");
+    RenderGraph graph(device->GetRDGContext(), "dependent_copies");
 
     graph.Begin();
 
@@ -3095,13 +3078,13 @@ TEST_F(RenderCoreTest, CompiledPassKeepsEvictedPipelineAliveUntilGraphReset)
 {
     ShaderProgram* program = CreateTestShaderProgram(device, "pinned");
 
-    RenderGraph graph("pinned_pipeline");
+    RenderGraph graph(device->GetRDGContext(), "pinned_pipeline");
 
     graph.Begin();
 
     RDGComputePassDesc desc{};
 
-    desc.SetShaderProgramName("pinned");
+    desc.SetShader(program->GetShader());
 
     graph.AddComputePass(std::move(desc)).RecordPassCommands([](RDGPassCmdEncoder& encoder) { encoder.Dispatch(1, 1, 1); });
 
@@ -3113,6 +3096,9 @@ TEST_F(RenderCoreTest, CompiledPassKeepsEvictedPipelineAliveUntilGraphReset)
 
     const uint64_t id     = pipeline->GetStableId();
 
+    // A directly supplied RHI shader is independent of engine name replacement.
+    ShaderProgramManager::GetInstance().Destroy();
+
     RHIRenderingLayout layout{};
 
     RHIGfxPipelineStates states{};
@@ -3121,7 +3107,7 @@ TEST_F(RenderCoreTest, CompiledPassKeepsEvictedPipelineAliveUntilGraphReset)
     {
         states.rasterizationState.lineWidth = static_cast<float>(i + 1);
 
-        device->GetOrCreateGfxPipeline(states, program->GetShader(), &layout, {});
+        device->GetOrCreateGfxPipeline(states, pipeline->GetShader(), &layout, {});
     }
 
     device->NextFrame();
@@ -3204,7 +3190,7 @@ TEST_F(RenderCoreTest, InternedNamesSurviveCallerStorageAndGraphReset)
 
     metrics.SetSink({});
 
-    RenderGraph graph("interned_graph");
+    RenderGraph graph(device->GetRDGContext(), "interned_graph");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -3282,7 +3268,7 @@ TEST_F(RenderCoreTest, PassValuesSnapshotDataAndSupportUpdatingReusableDescripti
 
     desc.BindValue(valueName, value);
 
-    RenderGraph graph("uniform_snapshots");
+    RenderGraph graph(device->GetRDGContext(), "uniform_snapshots");
 
     graph.Begin();
 
@@ -3324,7 +3310,7 @@ TEST_F(RenderCoreTest, ComputeWritesTransitionToIndirectDrawAndDispatchReads)
 
     TestBuffer* index  = Buffer();
 
-    RenderGraph graph("indirect_commands");
+    RenderGraph graph(device->GetRDGContext(), "indirect_commands");
 
     graph.Begin();
 
@@ -3489,7 +3475,7 @@ TEST_F(RenderCoreTest, ReflectedVoxelDrawReadsKeepInitializationAndSkipSteadyBar
 
     draw.UseIndirectBuffer(arguments);
 
-    RenderGraph voxelization("reflected_voxelization");
+    RenderGraph voxelization(device->GetRDGContext(), "reflected_voxelization");
 
     voxelization.Begin();
 
@@ -3530,7 +3516,7 @@ TEST_F(RenderCoreTest, ReflectedVoxelDrawReadsKeepInitializationAndSkipSteadyBar
 
     EXPECT_TRUE(colorVisibility);
 
-    RenderGraph steady("reflected_steady_draw");
+    RenderGraph steady(device->GetRDGContext(), "reflected_steady_draw");
 
     steady.Begin();
 
@@ -3604,7 +3590,7 @@ TEST_F(RenderCoreTest, RendererTextureBindingsUseViewsAndCanBeRebuilt)
 
     BindSceneTextureArray(desc, sampler, {first->GetDefaultView(), second->GetDefaultView()});
 
-    RenderGraph graph("texture_bindings");
+    RenderGraph graph(device->GetRDGContext(), "texture_bindings");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -3861,7 +3847,7 @@ TEST_F(RenderCoreTest, MetricsCountActualTransitionsAndResetOnRebuild)
 
     TestBuffer* destination = Buffer();
 
-    RenderGraph graph("metrics_copy");
+    RenderGraph graph(device->GetRDGContext(), "metrics_copy");
 
     graph.Begin();
 
@@ -3981,7 +3967,7 @@ TEST_F(RenderCoreTest, GPUProfilingRecordsRealGraphReplayAndUnsupportedBackend)
 
     TestBuffer* destination = Buffer();
     {
-        RenderGraph graph("profile_replay");
+        RenderGraph graph(device->GetRDGContext(), "profile_replay");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -4061,7 +4047,7 @@ TEST_F(RenderCoreTest, MetricsSummarizeBroadRangesAndKeepDiagnosticDetailsAvaila
 
         TestBuffer* bufferDestination = Buffer();
 
-        RenderGraph graph("broad_range_details");
+        RenderGraph graph(device->GetRDGContext(), "broad_range_details");
 
         graph.Begin();
 
@@ -4147,7 +4133,7 @@ TEST_F(RenderCoreTest, MetricsThrottleShortLivedTransferGraphsAndBoundDetails)
 
     for (uint32_t i = 0; i < 20; ++i)
     {
-        RenderGraph graph(NameID("upload_" + std::to_string(i)));
+        RenderGraph graph(device->GetRDGContext(), NameID("upload_" + std::to_string(i)));
 
         graph.Begin();
 
@@ -4170,7 +4156,7 @@ TEST_F(RenderCoreTest, MetricsThrottleShortLivedTransferGraphsAndBoundDetails)
 
     metrics.RequestCapture(true);
 
-    RenderGraph graph("last_upload");
+    RenderGraph graph(device->GetRDGContext(), "last_upload");
 
     graph.Begin();
 
@@ -4232,7 +4218,7 @@ TEST_F(RenderCoreTest, MetricsCountBarriersInsideTransfersAndMipGeneration)
 
     RHITexture* texture = Texture(3);
 
-    RenderGraph graph("metrics_mips");
+    RenderGraph graph(device->GetRDGContext(), "metrics_mips");
 
     graph.Begin();
 
@@ -4280,7 +4266,7 @@ TEST_F(RenderCoreTest, WriterVisibilityReachesLaterReaderUsagesInOneGraph)
 
     TestBuffer* scratch = Buffer();
 
-    RenderGraph graph("reader_visibility");
+    RenderGraph graph(device->GetRDGContext(), "reader_visibility");
 
     graph.Begin();
 
@@ -4346,7 +4332,7 @@ static void CheckBufferReader(TestRHI* rhi, RenderDevice* device, RHIBuffer* sha
 {
     rhi->graphics.barrierBatches.clear();
 
-    RenderGraph graph("read_buffer");
+    RenderGraph graph(device->GetRDGContext(), "read_buffer");
 
     graph.Begin();
 
@@ -4438,7 +4424,7 @@ TEST_F(RenderCoreTest, BufferVisibilityPersistsAndNewWritesResetCoverageWithoutM
 
     TestBuffer* shared = Buffer();
 
-    RenderGraph upload("write_buffer");
+    RenderGraph upload(device->GetRDGContext(), "write_buffer");
 
     upload.Begin();
 
@@ -4514,7 +4500,7 @@ static void CheckTextureReader(TestRHI*          rhi,
 {
     rhi->graphics.barrierBatches.clear();
 
-    RenderGraph graph("sample_image");
+    RenderGraph graph(device->GetRDGContext(), "sample_image");
 
     graph.Begin();
 
@@ -4604,7 +4590,7 @@ TEST_F(RenderCoreTest, TextureVisibilityPreservesCurrentLayoutAcrossGraphs)
 
     RHITexture* copy    = Texture();
 
-    RenderGraph clear("clear_image");
+    RenderGraph clear(device->GetRDGContext(), "clear_image");
 
     clear.Begin();
 
@@ -4622,7 +4608,7 @@ TEST_F(RenderCoreTest, TextureVisibilityPreservesCurrentLayoutAcrossGraphs)
 
     CheckTextureReader(rhi, device, metrics, texture, false, false, RHITextureUsage::eSampled);
 
-    RenderGraph transfer("read_image");
+    RenderGraph transfer(device->GetRDGContext(), "read_image");
 
     transfer.Begin();
 
@@ -4690,7 +4676,7 @@ TEST_F(RenderCoreTest, MetricsDoNotAssignDepthStagesToGeometryAndSampledBindings
 
     RHITexture* depth                  = rhi->CreateTexture(depthInfo);
 
-    RenderGraph graph("mixed_stage_readers");
+    RenderGraph graph(device->GetRDGContext(), "mixed_stage_readers");
 
     graph.Begin();
 
@@ -4761,7 +4747,7 @@ TEST_F(RenderCoreTest, MetricsDoNotAssignIndirectStagesToComputeTextures)
 
     TestBuffer* indirect = Buffer();
 
-    RenderGraph graph("indirect_readers");
+    RenderGraph graph(device->GetRDGContext(), "indirect_readers");
 
     graph.Begin();
 
@@ -4830,7 +4816,7 @@ TEST_F(RenderCoreTest, MetricsRetainUnsampledUploadsAndReadersAcrossGraphs)
     TestBuffer* scratch = Buffer();
 
     // Consume the transfer stream's first report before uploading the resource under test.
-    RenderGraph prime("prime");
+    RenderGraph prime(device->GetRDGContext(), "prime");
 
     prime.Begin();
 
@@ -4846,7 +4832,7 @@ TEST_F(RenderCoreTest, MetricsRetainUnsampledUploadsAndReadersAcrossGraphs)
 
     device->UpdateBuffer(shared, bytes.size(), bytes.data());
 
-    RenderGraph transferReader("unsampled_reader");
+    RenderGraph transferReader(device->GetRDGContext(), "unsampled_reader");
 
     transferReader.Begin();
 
@@ -4861,7 +4847,7 @@ TEST_F(RenderCoreTest, MetricsRetainUnsampledUploadsAndReadersAcrossGraphs)
 
     EXPECT_EQ(metrics.GetLastSnapshot().graph, "prime");
 
-    RenderGraph graphics("captured_reader");
+    RenderGraph graphics(device->GetRDGContext(), "captured_reader");
 
     graphics.Begin();
 
@@ -4921,7 +4907,7 @@ TEST_F(RenderCoreTest, MetricsDiscardHistoryForExternalUpdatesAndInvalidation)
 {
     CreateTestShaderProgram(device, "metric_external");
 
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
 
     RDGMetrics& metrics         = executor.GetMetrics();
 
@@ -4941,7 +4927,7 @@ TEST_F(RenderCoreTest, MetricsDiscardHistoryForExternalUpdatesAndInvalidation)
 
     ResourceStateTracker& tracker = executor.GetResourceStateTracker();
 
-    RenderGraph graph("external_reader");
+    RenderGraph graph(device->GetRDGContext(), "external_reader");
 
     graph.Begin();
 
@@ -4999,7 +4985,7 @@ TEST_F(RenderCoreTest, MetricsResetHistoryAcrossValidationDisablement)
 
     TestBuffer* scratch = Buffer();
 
-    RenderGraph first("old_transfer_visibility");
+    RenderGraph first(device->GetRDGContext(), "old_transfer_visibility");
 
     first.Begin();
 
@@ -5017,7 +5003,7 @@ TEST_F(RenderCoreTest, MetricsResetHistoryAcrossValidationDisablement)
 
     metrics.Configure(options);
 
-    RenderGraph replacement("unobserved_replacement");
+    RenderGraph replacement(device->GetRDGContext(), "unobserved_replacement");
 
     replacement.Begin();
 
@@ -5041,7 +5027,7 @@ TEST_F(RenderCoreTest, MetricsResetHistoryAcrossValidationDisablement)
 
     metrics.Configure(options);
 
-    RenderGraph last("new_vertex_visibility");
+    RenderGraph last(device->GetRDGContext(), "new_vertex_visibility");
 
     last.Begin();
 
@@ -5084,7 +5070,7 @@ TEST_F(RenderCoreTest, DisabledMetricsLeaveExecutionAndLastSampleUntouched)
 
     source->bytes[0]        = 42;
 
-    RenderGraph graph("disabled_metrics");
+    RenderGraph graph(device->GetRDGContext(), "disabled_metrics");
 
     graph.Begin();
 

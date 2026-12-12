@@ -41,7 +41,7 @@ TEST_F(RenderCoreTest, VoxelRevisionPublishesOnlyAfterSuccessfulHandoff)
 {
     TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
     volumes.Init();
-    RenderGraph graph("voxel_revision_publication");
+    RenderGraph graph(device->GetRDGContext(), "voxel_revision_publication");
     ASSERT_TRUE(graph.Begin());
     EXPECT_TRUE(volumes.BeginVolumeUpdate(graph));
     EXPECT_EQ(volumes.GetGeometryRevision(), 0u);

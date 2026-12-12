@@ -24,7 +24,7 @@ protected:
 
 TEST_P(RDGQueuePreferenceTest, DescriptorCopiesCompiledDataAndMetricsPreserveHints)
 {
-    RenderGraph graph("queue_preferences");
+    RenderGraph graph(device->GetRDGContext(), "queue_preferences");
     ASSERT_TRUE(graph.Begin());
     graph.AddComputePass(IntentPass("default_compute"));
     RDGComputePassDesc preferred = IntentPass("preferred_compute");
@@ -66,7 +66,7 @@ TEST_P(RDGQueuePreferenceTest, ClearSupportsComputeButMipBlitsAccumulateGraphics
     {
         for (bool mipmaps : {false, true})
         {
-            RenderGraph graph("transfer_requirements");
+            RenderGraph graph(device->GetRDGContext(), "transfer_requirements");
             ASSERT_TRUE(graph.Begin());
             RHITexture*      physical = logical ? nullptr : Texture(3);
             const RDGTexture texture  = logical ? graph.GetResourceManager()->CreateTexture(LogicalTexture(3)) : RDGTexture{};
@@ -93,7 +93,7 @@ TEST_P(RDGQueuePreferenceTest, ClearSupportsComputeButMipBlitsAccumulateGraphics
                 recorder.SetQueuePreference(RDGQueuePreference::ePreferAsyncCompute);
             }
             ASSERT_TRUE(graph.End());
-            RDGExecutor                      executor(device);
+            RDGExecutor                      executor(&device->GetRDGContext());
             RDGExecutionPlanTestAccess::Plan plan;
             ASSERT_TRUE(RDGExecutionPlanTestAccess::Prepare(executor, graph, plan));
             EXPECT_FALSE(plan.transfer);
@@ -117,7 +117,7 @@ TEST_P(RDGQueuePreferenceTest, DefaultBufferCopyKeepsTransferRoutingAndPreferred
     std::fill(source->bytes.begin(), source->bytes.end(), uint8_t(31));
     for (RDGQueuePreference preference : {RDGQueuePreference::eDefault, RDGQueuePreference::ePreferAsyncCompute})
     {
-        RenderGraph graph("copy_preference");
+        RenderGraph graph(device->GetRDGContext(), "copy_preference");
         ASSERT_TRUE(graph.Begin());
         RDGBuffer input  = graph.GetResourceManager()->ImportHostWrittenBuffer(source);
         RDGBuffer target = graph.GetResourceManager()->ImportBuffer(output);
@@ -142,7 +142,7 @@ TEST_P(RDGQueuePreferenceTest, ImportedResourceContractsAndViewportProduceExplic
 {
     for (int scenario = 0; scenario < 4; ++scenario)
     {
-        RenderGraph graph("resource_contract");
+        RenderGraph graph(device->GetRDGContext(), "resource_contract");
         ASSERT_TRUE(graph.Begin());
         TestTexture* texture            = static_cast<TestTexture*>(Texture());
         texture->asyncComputeAccessible = scenario != 1;
@@ -168,7 +168,7 @@ TEST_P(RDGQueuePreferenceTest, ImportedBufferContractAppliesToComputeBindings)
 {
     TestBuffer* buffer             = Buffer();
     buffer->asyncComputeAccessible = false;
-    RenderGraph graph("buffer_contract");
+    RenderGraph graph(device->GetRDGContext(), "buffer_contract");
     ASSERT_TRUE(graph.Begin());
     RDGComputePassDesc pass = IntentPass();
     pass.SetQueuePreference(RDGQueuePreference::ePreferAsyncCompute);
@@ -184,8 +184,8 @@ TEST_P(RDGQueuePreferenceTest, ImportedBufferContractAppliesToComputeBindings)
 TEST_P(RDGQueuePreferenceTest, RebuildInvalidatesPlansAndResetsReusedPassPreference)
 {
     using Access = RDGExecutionPlanTestAccess;
-    RenderGraph graph("rebuild_preference");
-    RDGExecutor executor(device), other(device);
+    RenderGraph graph(device->GetRDGContext(), "rebuild_preference");
+    RDGExecutor executor(&device->GetRDGContext()), other(&device->GetRDGContext());
     ASSERT_TRUE(graph.Begin());
     graph.AddComputePass(IntentPass().SetQueuePreference(RDGQueuePreference::ePreferAsyncCompute));
     ASSERT_TRUE(graph.End());
@@ -218,7 +218,7 @@ TEST_P(RDGQueuePreferenceTest, InvalidPreferencesAndStaleRecordersAreRejected)
 {
     for (bool compute : {false, true})
     {
-        RenderGraph graph("invalid_preference");
+        RenderGraph graph(device->GetRDGContext(), "invalid_preference");
         ASSERT_TRUE(graph.Begin());
         const RDGQueuePreference invalid = static_cast<RDGQueuePreference>(255);
         if (compute)
@@ -232,7 +232,7 @@ TEST_P(RDGQueuePreferenceTest, InvalidPreferencesAndStaleRecordersAreRejected)
         EXPECT_FALSE(graph.End());
         EXPECT_EQ(graph.GetResult().code, RDGErrorCode::eBinding);
     }
-    RenderGraph graph("stale_preference");
+    RenderGraph graph(device->GetRDGContext(), "stale_preference");
     ASSERT_TRUE(graph.Begin());
     RDGTransferPassCmdRecorder recorder = graph.AddTransferPass("old");
     ASSERT_TRUE(graph.Reset());
@@ -245,7 +245,7 @@ TEST_P(RDGQueuePreferenceTest, InvalidPreferencesAndStaleRecordersAreRejected)
 
 TEST_P(RDGQueuePreferenceTest, PreferenceDoesNotKeepDeadPassesOrResourcesAlive)
 {
-    RenderGraph graph("dead_preferred_pass");
+    RenderGraph graph(device->GetRDGContext(), "dead_preferred_pass");
     ASSERT_TRUE(graph.Begin());
     const RDGTexture texture = graph.GetResourceManager()->CreateTexture(LogicalTexture());
     graph.AddTransferPass("dead_clear")
@@ -304,7 +304,7 @@ TEST_P(RDGQueuePreferenceCapabilityTest, PolicyAndCommandCapabilitiesResolveBefo
                                                    RDGAsyncComputeEligibility::eEligible,
                                                    RDGAsyncComputeEligibility::eUnsupportedCommands,
                                                    RDGAsyncComputeEligibility::eUnsupportedCommands};
-    RenderGraph                      graph("capability_fallback");
+    RenderGraph                      graph(device->GetRDGContext(), "capability_fallback");
     ASSERT_TRUE(graph.Begin());
     TestBuffer*         source    = Buffer(256);
     RDGResourceManager* resources = graph.GetResourceManager();
@@ -350,7 +350,7 @@ TEST_P(RDGQueuePreferenceTest, FinalPresentationStateDependsOnAsyncWriter)
 {
     TestTexture* texture            = static_cast<TestTexture*>(Texture());
     texture->asyncComputeAccessible = true;
-    RenderGraph graph("async_present_state");
+    RenderGraph graph(device->GetRDGContext(), "async_present_state");
     ASSERT_TRUE(graph.Begin());
     graph.AddTransferPass("async_clear")
         .SetQueuePreference(RDGQueuePreference::ePreferAsyncCompute)

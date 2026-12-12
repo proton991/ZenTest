@@ -21,7 +21,7 @@ protected:
 
     bool ReadOnGraphics(TestBuffer* buffer)
     {
-        RenderGraph graph("upload_consumer");
+        RenderGraph graph(device->GetRDGContext(), "upload_consumer");
         graph.Begin();
         RDGComputePassDesc pass = IntentPass("read_upload");
         pass.BindStorageBuffer("read_buffer", graph.GetResourceManager()->ImportBuffer(buffer));
@@ -65,7 +65,7 @@ TEST_P(AsyncUploadTest, GraphicsCopyToTransferWaitsForPriorGraphicsUse)
     TestBuffer* intermediate = Buffer();
     TestBuffer* output       = Buffer();
     ASSERT_TRUE(ReadOnGraphics(intermediate));
-    RenderGraph graphics("graphics_copy");
+    RenderGraph graphics(device->GetRDGContext(), "graphics_copy");
     graphics.Begin();
     graphics.AddTransferPass("copy").CopyBuffer(input, intermediate, {0, 0, 64});
     ASSERT_TRUE(graphics.End());
@@ -73,7 +73,7 @@ TEST_P(AsyncUploadTest, GraphicsCopyToTransferWaitsForPriorGraphicsUse)
     const uint64_t graphicsSerial = rhi->submitted[0];
     EXPECT_EQ(rhi->submitted[2], 0u);
 
-    RenderGraph transfer("transfer_after_graphics");
+    RenderGraph transfer(device->GetRDGContext(), "transfer_after_graphics");
     transfer.Begin();
     transfer.AddTransferPass("copy").CopyBuffer(intermediate, output, {0, 0, 64});
     ASSERT_TRUE(transfer.End());
@@ -93,7 +93,7 @@ TEST_P(AsyncUploadTest, RejectedConsumerPreservesUploadDependencyForRetry)
     TestBuffer*                   buffer = Buffer();
     const std::array<uint8_t, 64> bytes{};
     device->UpdateBuffer(buffer, bytes.size(), bytes.data());
-    RenderGraph uploadFlush("flush_upload");
+    RenderGraph uploadFlush(device->GetRDGContext(), "flush_upload");
     uploadFlush.Begin();
     ASSERT_TRUE(uploadFlush.End());
     ASSERT_TRUE(device->ExecuteRenderGraph(uploadFlush));
@@ -180,13 +180,13 @@ TEST_P(AsyncUploadTest, RecordingGraphLeavesSubmissionDependenciesToRenderDevice
     const RHISubmissionDependency producer = RDGSubmissionTestAccess::Submission(*device, uploaded);
     const uint32_t                attempts = rhi->submissionAttempts;
 
-    RenderGraph graph("record_upload_consumer");
+    RenderGraph graph(device->GetRDGContext(), "record_upload_consumer");
     ASSERT_TRUE(graph.Begin());
     RDGComputePassDesc pass = IntentPass("read_upload");
     pass.BindStorageBuffer("read_buffer", graph.GetResourceManager()->ImportBuffer(uploaded));
     graph.AddComputePass(pass);
     ASSERT_TRUE(graph.End());
-    RDGExecutor recorder(device);
+    RDGExecutor recorder(&device->GetRDGContext());
     recorder.GetResourceStateTracker() = RDGSubmissionTestAccess::Tracker(*device);
     RHICommandListPtr commands(RHICommandList::Create(GDynamicRHI->GetCommandContext(RHICommandContextType::eGraphics)));
     ASSERT_TRUE(recorder.Execute(&graph, commands.get()));
@@ -223,7 +223,7 @@ TEST_P(AsyncUploadTest, FrameSubmissionKeepsUploadWaitAndOrdersLaterTransfer)
     EXPECT_EQ(rhi->gpuDependencies[0].producer.queue, RHICommandContextType::eTransfer);
     const uint64_t graphicsSerial = rhi->submitted[0];
 
-    RenderGraph transfer("read_frame_copy");
+    RenderGraph transfer(device->GetRDGContext(), "read_frame_copy");
     ASSERT_TRUE(transfer.Begin());
     transfer.AddTransferPass("copy").CopyBuffer(intermediate, output, {0, 0, 64});
     ASSERT_TRUE(transfer.End());

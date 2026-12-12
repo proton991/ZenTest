@@ -1,6 +1,6 @@
 glm::uvec4 ReadSceneTriangleRecord(RenderDevice* device, RHIBuffer* triangles, RHIBuffer* readback)
 {
-    RenderGraph graph("ReadSceneTriangleRecord");
+    RenderGraph graph(device->GetRDGContext(), "ReadSceneTriangleRecord");
     bool        valid = graph.Begin();
     if (valid)
     {
@@ -242,7 +242,7 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
         vertexGenerations[slot] = scene.GetVertexGeneration();
         RHIBuffer*  inputs[]    = {scene.GetVertexBuffer(), scene.GetNodesDataSSBO(), scene.GetUVBuffer(),
                                    scene.GetMaterialsDataSSBO(), previous.Get()};
-        RenderGraph graph("ReadPersistentSceneBuffers");
+        RenderGraph graph(device->GetRDGContext(), "ReadPersistentSceneBuffers");
         ASSERT_TRUE(graph.Begin());
         for (uint32_t i = 0; i < 5; ++i)
         {
@@ -406,7 +406,7 @@ TEST_P(RasterComputeGPUTest, BakedFbxMorphAndSkinPosesReachGpuGeometry)
         const HeapVector<RenderScene::ShadowCaster> casters = scene.GetShadowCasters();
         ASSERT_TRUE(scene.AdvanceAnimation(step));
         ASSERT_TRUE(scene.CommitGeometryUpdates());
-        RenderGraph graph("ReadBakedFbxPose");
+        RenderGraph graph(device->GetRDGContext(), "ReadBakedFbxPose");
         ASSERT_TRUE(graph.Begin());
         RDGComputePassDesc pass;
         pass.SetShaderProgramName("CaptureVoxelBufferSP");

@@ -87,7 +87,7 @@ TEST_P(RasterComputeGPUTest, CompactGBufferPreservesNormalsPositionsAndPlanarDer
 
             ASSERT_NE(readback, nullptr);
 
-            RenderGraph graph("CompactGBufferPrecision");
+            RenderGraph graph(device->GetRDGContext(), "CompactGBufferPrecision");
 
             ASSERT_TRUE(graph.Begin());
 

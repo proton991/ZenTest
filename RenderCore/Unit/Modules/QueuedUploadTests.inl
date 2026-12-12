@@ -44,7 +44,7 @@ TEST_P(QueuedUploadTest, NextFrameUploadAndHandoffDoNotWaitForPriorFrame)
 
     // Warm staging storage before the gate: cold native allocation is a separate cost.
     ASSERT_TRUE(device->UpdateBuffer(source, bytes.size(), bytes.data()));
-    RenderGraph warmup("upload_warmup");
+    RenderGraph warmup(device->GetRDGContext(), "upload_warmup");
     ASSERT_TRUE(warmup.Begin());
     ASSERT_TRUE(warmup.End());
     ASSERT_TRUE(device->ExecuteRenderGraph(warmup));
@@ -222,7 +222,7 @@ TEST_P(AsyncUploadTest, DestroyDoesNotFlushPendingBufferOrTextureUploads)
     EXPECT_FALSE(destroyed.contains(bufferId));
     EXPECT_FALSE(destroyed.contains(textureId));
 
-    RenderGraph graph("flush_destroyed_uploads");
+    RenderGraph graph(device->GetRDGContext(), "flush_destroyed_uploads");
     ASSERT_TRUE(graph.Begin());
     ASSERT_TRUE(graph.End());
     ASSERT_TRUE(device->ExecuteRenderGraph(graph));

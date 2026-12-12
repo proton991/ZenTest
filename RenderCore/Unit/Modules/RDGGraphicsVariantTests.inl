@@ -3,7 +3,7 @@ TEST_F(RenderCoreTest, GraphicsVariantsSwitchShaderBindingsAndPushConstantsWithi
     ShaderProgram* base     = CreateTestShaderProgram(device, "variant_base");
     ShaderProgram* masked   = CreateTestShaderProgram(device, "variant_masked");
     TestBuffer*    geometry = Buffer();
-    RenderGraph    graph("graphics_variants");
+    RenderGraph    graph(device->GetRDGContext(), "graphics_variants");
     ASSERT_TRUE(graph.Begin());
     RDGGraphicsPassDesc desc;
     desc.SetShaderProgramName("variant_base");
@@ -47,7 +47,7 @@ TEST_F(RenderCoreTest, GraphicsVariantsRejectChangedResourceInterfacesAndUndecla
     CreateTestShaderProgram(device, "variant_base");
     ShaderProgram* variant = CreateTestShaderProgram(device, "variant_other");
     static_cast<TestShader*>(variant->GetShader())->SetDescriptorReadOnly("buffer");
-    RenderGraph graph("invalid_variants");
+    RenderGraph graph(device->GetRDGContext(), "invalid_variants");
     ASSERT_TRUE(graph.Begin());
     RDGGraphicsPassDesc desc;
     desc.SetShaderProgramName("variant_base");
@@ -75,7 +75,7 @@ TEST_F(RenderCoreTest, GraphicsVariantReplacementInvalidatesRecordedAndCompiledG
     {
         SCOPED_TRACE(compiled);
         ShaderProgram* variant = CreateTestShaderProgram(device, "variant_reload");
-        RenderGraph    graph("variant_reload");
+        RenderGraph    graph(device->GetRDGContext(), "variant_reload");
         ASSERT_TRUE(graph.Begin());
         RDGGraphicsPassDesc desc;
         desc.SetShaderProgramName("variant_base");
@@ -100,7 +100,7 @@ TEST_F(RenderCoreTest, GraphicsVariantCreationFailureReleasesPartiallyCompiledPi
 {
     CreateTestShaderProgram(device, "variant_base");
     CreateTestShaderProgram(device, "variant_other");
-    RenderGraph graph("variant_failure");
+    RenderGraph graph(device->GetRDGContext(), "variant_failure");
     ASSERT_TRUE(graph.Begin());
     RDGGraphicsPassDesc desc;
     desc.SetShaderProgramName("variant_base");

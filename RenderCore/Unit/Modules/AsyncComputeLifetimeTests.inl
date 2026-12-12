@@ -11,11 +11,12 @@ protected:
 
     void CompleteGraphicsAndTransfer()
     {
+        // An upload ticket can still be queued. Publish its serials before choosing which GPU work to complete.
+        device->FlushRHIThread();
         ASSERT_TRUE(GDynamicRHI->WaitForCompletion(RHICommandContextType::eGraphics,
                                                    GDynamicRHI->GetLastSubmittedSerial(RHICommandContextType::eGraphics)));
         ASSERT_TRUE(GDynamicRHI->WaitForCompletion(RHICommandContextType::eTransfer,
                                                    GDynamicRHI->GetLastSubmittedSerial(RHICommandContextType::eTransfer)));
-        device->FlushRHIThread();
         device->CollectCompletedResources();
     }
 
@@ -65,7 +66,7 @@ TEST_P(AsyncComputeLifetimeTest, CachedProgressReadsNeverPollAndQueriesKeepTheir
 
 TEST_P(AsyncComputeLifetimeTest, ComputeWithoutGraphicsConsumerProtectsPoolAndRetiredBytes)
 {
-    RenderGraph         graph("compute_pool_lifetime");
+    RenderGraph         graph(device->GetRDGContext(), "compute_pool_lifetime");
     RDGResourceManager* resources = graph.GetResourceManager();
     ASSERT_TRUE(graph.Begin());
     const RDGTexture texture = resources->CreateTexture(LogicalTexture());
@@ -160,7 +161,7 @@ TEST_P(AsyncComputeLifetimeTest, StagingHonorsComputeUsersWithoutWaitingForUnrel
 TEST_P(AsyncComputeLifetimeTest, ColdAllocationUsesDeviceServiceAndPreservesDescriptorAndOwnership)
 {
     TestBuffer*         source = Buffer(128);
-    RenderGraph         graph("service_materialization");
+    RenderGraph         graph(device->GetRDGContext(), "service_materialization");
     RDGResourceManager* resources = graph.GetResourceManager();
     ASSERT_TRUE(graph.Begin());
     RDGBufferDesc bufferDesc = LogicalBuffer();
@@ -180,7 +181,7 @@ TEST_P(AsyncComputeLifetimeTest, ColdAllocationUsesDeviceServiceAndPreservesDesc
     RDGExtractedBuffer  outputBuffer  = resources->QueueBufferExtraction(buffer);
     RDGExtractedTexture outputTexture = resources->QueueTextureExtraction(texture);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     bool        prepared = false;
     {
         struct RestoreRHI
@@ -249,7 +250,7 @@ TEST_P(AsyncComputeLifetimeTest, AllocationFailureRollsBackWithoutPublishingStat
     TestBuffer* source = Buffer();
     for (bool failBuffer : {false, true})
     {
-        RenderGraph         graph("allocation_failure");
+        RenderGraph         graph(device->GetRDGContext(), "allocation_failure");
         RDGResourceManager* resources = graph.GetResourceManager();
         ASSERT_TRUE(graph.Begin());
         const RDGBuffer first = resources->CreateBuffer(LogicalBuffer());
@@ -286,9 +287,9 @@ TEST_P(AsyncComputeLifetimeTest, AllocationFailureRollsBackWithoutPublishingStat
 
 TEST_P(AsyncComputeLifetimeTest, PooledPreparationAndRecordingOnlyReadPublishedProgress)
 {
-    RDGExecutor         recorder(device);
+    RDGExecutor         recorder(&device->GetRDGContext());
     RHICommandListPtr   commands(RHICommandList::Create(GDynamicRHI->GetCommandContext(RHICommandContextType::eGraphics)));
-    RenderGraph         graph("snapshot_only_recording");
+    RenderGraph         graph(device->GetRDGContext(), "snapshot_only_recording");
     RDGResourceManager* resources = graph.GetResourceManager();
     ASSERT_TRUE(graph.Begin());
     const RDGTexture initial = resources->CreateTexture(LogicalTexture());

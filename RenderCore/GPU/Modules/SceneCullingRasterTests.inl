@@ -224,7 +224,7 @@ TEST_P(RasterComputeGPUTest, CulledGBufferMatchesDirectOpaqueMaskedAndHybridRece
         for (uint32_t indirect = 0; indirect < 4; ++indirect)
         {
             SCOPED_TRACE(indirect);
-            RenderGraph graph("SceneCullingRasterParity");
+            RenderGraph graph(device->GetRDGContext(), "SceneCullingRasterParity");
             ASSERT_TRUE(graph.Begin());
             RDGGraphicsPassDesc pass = SceneCullRasterPass(scene, sampler, targets, hybrid != 0);
             if (hybrid != 0)
@@ -352,7 +352,7 @@ TEST_P(RasterComputeGPUTest, CulledGBufferMatchesDirectOpaqueMaskedAndHybridRece
     // A committed transform must replace both the candidate bounds and its draw metadata.
     ASSERT_TRUE(scene.SetInstanceTransform(12, glm::translate(Mat4(1), Vec3(0, 0, -2))));
     ASSERT_TRUE(scene.CommitGeometryUpdates());
-    RenderGraph movedGraph("SceneCullingMovedIntoView");
+    RenderGraph movedGraph(device->GetRDGContext(), "SceneCullingMovedIntoView");
     ASSERT_TRUE(movedGraph.Begin());
     RDGGraphicsPassDesc      movedPass = SceneCullRasterPass(scene, sampler, targets, false);
     RDGBuffer                movedArguments;
@@ -393,7 +393,7 @@ TEST_P(RasterComputeGPUTest, CulledGBufferMatchesDirectOpaqueMaskedAndHybridRece
             scene.SetTransparencySettings({core ? TransparencyCoreMode::eAutomatic : TransparencyCoreMode::eDisabled, .99f}));
         ASSERT_TRUE(scene.CommitGeometryUpdates());
         EXPECT_EQ(scene.GetMaterialsData()[2].textureSampling.z, core ? .99f : 0.0f);
-        RenderGraph blendGraph("SceneCullingMaterialUpdate");
+        RenderGraph blendGraph(device->GetRDGContext(), "SceneCullingMaterialUpdate");
         ASSERT_TRUE(blendGraph.Begin());
         RDGGraphicsPassDesc      blendPass = SceneCullRasterPass(scene, sampler, targets, false);
         const SceneCullingResult blend     = AddCulledGBufferPass(*device, drawData, blendGraph, blendPass, scene);
@@ -410,7 +410,7 @@ TEST_P(RasterComputeGPUTest, CulledGBufferMatchesDirectOpaqueMaskedAndHybridRece
         ASSERT_TRUE(scene.SetInstanceEnabled(index, false));
     }
     ASSERT_TRUE(scene.CommitGeometryUpdates());
-    RenderGraph emptyGraph("SceneCullingAllDisabled");
+    RenderGraph emptyGraph(device->GetRDGContext(), "SceneCullingAllDisabled");
     ASSERT_TRUE(emptyGraph.Begin());
     RDGGraphicsPassDesc emptyPass = SceneCullRasterPass(scene, sampler, targets, false);
     EXPECT_EQ(AddCulledGBufferPass(*device, drawData, emptyGraph, emptyPass, scene).status, SceneCullingStatus::eEmpty);
@@ -497,7 +497,7 @@ TEST_P(RasterComputeGPUTest, CulledGBufferKeepsFirstMaterialUseForCoplanarDraws)
     for (uint32_t indirect = 0; indirect < 2; ++indirect)
     {
         SCOPED_TRACE(indirect);
-        RenderGraph graph("SceneCullingCoplanarOrder");
+        RenderGraph graph(device->GetRDGContext(), "SceneCullingCoplanarOrder");
         ASSERT_TRUE(graph.Begin());
         RDGGraphicsPassDesc pass = SceneCullRasterPass(scene, sampler, targets, false);
         ClearUnusedSceneCullTargets(graph, targets);

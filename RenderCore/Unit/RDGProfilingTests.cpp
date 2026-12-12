@@ -1,4 +1,4 @@
-#include "Graphics/RenderCore/V2/RenderGraph/RDGMetrics.h"
+#include "ZenRender/RDG/RDGMetrics.h"
 #include <gtest/gtest.h>
 
 namespace zen::rc

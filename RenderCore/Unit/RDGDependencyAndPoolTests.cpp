@@ -43,7 +43,7 @@ TEST_F(RenderCoreTest, InterleavedAccessRecordingPreservesPassSlicesThroughRepla
         buffer = Buffer();
     }
 
-    RenderGraph graph("interleaved_slices");
+    RenderGraph graph(device->GetRDGContext(), "interleaved_slices");
 
     for (uint32_t build = 0; build < 2; ++build)
     {
@@ -157,7 +157,7 @@ TEST_F(RenderCoreTest, CompatibleBufferReadersRetainAllWriterDependencies)
 
     constexpr uint32_t readers = 256;
 
-    RenderGraph graph("reader_frontier");
+    RenderGraph graph(device->GetRDGContext(), "reader_frontier");
 
     for (const bool initialWriter : {false, true})
     {
@@ -277,7 +277,7 @@ TEST_F(RenderCoreTest, TextureReaderGroupsFlushAtLayoutChangesAndWrites)
 
     constexpr uint32_t readers = 32;
 
-    RenderGraph graph("texture_reader_groups");
+    RenderGraph graph(device->GetRDGContext(), "texture_reader_groups");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -341,7 +341,7 @@ TEST_F(RenderCoreTest, VersionsScheduleLaterProducersAndProtectScratchReaders)
 
     std::fill(input2->bytes.begin(), input2->bytes.end(), uint8_t(77));
 
-    RenderGraph graph("versioned_scratch");
+    RenderGraph graph(device->GetRDGContext(), "versioned_scratch");
 
     for (uint32_t build = 0; build < 2; ++build)
     {
@@ -443,7 +443,7 @@ TEST_F(RenderCoreTest, VersionsConnectAttachmentsCopiesViewsAndLoadPredecessors)
 
     CreateTestShaderProgram(device, "intent");
 
-    RenderGraph graph("versioned_texture");
+    RenderGraph graph(device->GetRDGContext(), "versioned_texture");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -522,7 +522,7 @@ TEST_F(RenderCoreTest, VersionFailuresRejectMissingDuplicateAndCyclicProducersBe
     {
         SCOPED_TRACE(kind);
 
-        RenderGraph graph("invalid_versions");
+        RenderGraph graph(device->GetRDGContext(), "invalid_versions");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -631,7 +631,7 @@ TEST_F(RenderCoreTest, InitialVersionsAndAutomaticImportsKeepOldContents)
     {
         std::fill(shared->bytes.begin(), shared->bytes.end(), uint8_t(13));
 
-        RenderGraph graph("initial_contents_order");
+        RenderGraph graph(device->GetRDGContext(), "initial_contents_order");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -686,7 +686,7 @@ TEST_F(RenderCoreTest, VersionDeclarationsRejectBranchesMixedAccessesAndSamePass
     {
         SCOPED_TRACE(kind);
 
-        RenderGraph graph("ambiguous_versions");
+        RenderGraph graph(device->GetRDGContext(), "ambiguous_versions");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -756,7 +756,7 @@ TEST_F(RenderCoreTest, VersionExtractionMustSelectTheFinalValueAndResourcesExpir
 {
     TestBuffer* source = Buffer();
 
-    RenderGraph graph("version_lifetimes");
+    RenderGraph graph(device->GetRDGContext(), "version_lifetimes");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -786,7 +786,7 @@ TEST_F(RenderCoreTest, VersionExtractionMustSelectTheFinalValueAndResourcesExpir
 
     EXPECT_EQ(graph.GetResult().code, RDGErrorCode::eLifecycle);
 
-    RenderGraph foreign("foreign_version");
+    RenderGraph foreign(device->GetRDGContext(), "foreign_version");
 
     ASSERT_TRUE(foreign.Begin());
 
@@ -803,7 +803,7 @@ TEST_F(RenderCoreTest, VersionReadModifyWriteStillRequiresInitializedPredecessor
 
     for (const bool initialize : {false, true})
     {
-        RenderGraph graph("version_rmw");
+        RenderGraph graph(device->GetRDGContext(), "version_rmw");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -847,7 +847,7 @@ TEST_F(RenderCoreTest, VersionReadModifyWriteStillRequiresInitializedPredecessor
 
 TEST_F(RenderCoreTest, VersionAliasesCannotBypassOverlappingCopyValidation)
 {
-    RenderGraph graph("version_copy_alias");
+    RenderGraph graph(device->GetRDGContext(), "version_copy_alias");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -874,7 +874,7 @@ TEST_F(RenderCoreTest, TextureReadersChangeLayoutsInVersionScheduledOrder)
 
     RHITexture* copy    = Texture();
 
-    RenderGraph graph("version_layout_order");
+    RenderGraph graph(device->GetRDGContext(), "version_layout_order");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -959,7 +959,7 @@ TEST_F(RenderCoreTest, VersionSchedulesMatchValueOracleAcrossShuffledDeclaration
         output = Buffer();
     }
 
-    RenderGraph graph("shuffled_versions");
+    RenderGraph graph(device->GetRDGContext(), "shuffled_versions");
 
     for (uint32_t trial = 0; trial < 48; ++trial)
     {
@@ -1067,7 +1067,7 @@ TEST_F(RenderCoreTest, VersionTransferPassCannotReadPredecessorAfterOverwritingI
 
     TestBuffer* result = Buffer();
 
-    RenderGraph graph("version_transfer_alias");
+    RenderGraph graph(device->GetRDGContext(), "version_transfer_alias");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1100,7 +1100,7 @@ TEST_F(RenderCoreTest, VersionedCallbackFailureDoesNotPublishExtractionOrCommitC
 
     TestBuffer* source = Buffer();
 
-    RenderGraph graph("version_failure_rollback");
+    RenderGraph graph(device->GetRDGContext(), "version_failure_rollback");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1148,7 +1148,7 @@ TEST_F(RenderCoreTest, CompatibleTextureReadersCanReorderForAnotherVersionsProdu
 
     RHITexture* copy    = Texture();
 
-    RenderGraph graph("compatible_version_readers");
+    RenderGraph graph(device->GetRDGContext(), "compatible_version_readers");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1207,7 +1207,7 @@ TEST_F(RenderCoreTest, ReadyWorkDoesNotPrioritizeLowerNodeIds)
 
     std::fill(input->bytes.begin(), input->bytes.end(), uint8_t(43));
 
-    RenderGraph graph("ready_work_queue");
+    RenderGraph graph(device->GetRDGContext(), "ready_work_queue");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1256,7 +1256,7 @@ TEST_F(RenderCoreTest, AutomaticAndExplicitDeclarationsProduceTheSameVersionDepe
 
     for (const bool explicitVersions : {false, true})
     {
-        RenderGraph graph("unified_version_dependencies");
+        RenderGraph graph(device->GetRDGContext(), "unified_version_dependencies");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -1337,7 +1337,7 @@ TEST_F(RenderCoreTest, DifferentTextureLayoutsCannotCreateAFalseVersionCycle)
 
     for (const bool explicitImage : {false, true})
     {
-        RenderGraph graph("read_layouts_are_not_value_dependencies");
+        RenderGraph graph(device->GetRDGContext(), "read_layouts_are_not_value_dependencies");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -1414,7 +1414,7 @@ TEST_F(RenderCoreTest, AutomaticDeclarationsCannotSilentlySelectAnExplicitVersio
 
     for (const bool automaticFirst : {false, true})
     {
-        RenderGraph graph("ambiguous_value_selection");
+        RenderGraph graph(device->GetRDGContext(), "ambiguous_value_selection");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -1468,7 +1468,7 @@ TEST_F(RenderCoreTest, LogicalShaderArraysPreserveVersionsViewsAndElementIndices
 
     std::fill(input->bytes.begin(), input->bytes.end(), uint8_t(57));
 
-    RenderGraph graph("logical_arrays");
+    RenderGraph graph(device->GetRDGContext(), "logical_arrays");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1574,7 +1574,7 @@ TEST_F(RenderCoreTest, LogicalArraysAndViewDescriptorsRejectMalformedSelectionsB
 
     for (uint32_t scenario = 0; scenario < 7; ++scenario)
     {
-        RenderGraph graph("invalid_resource_array");
+        RenderGraph graph(device->GetRDGContext(), "invalid_resource_array");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -1654,7 +1654,7 @@ TEST_F(RenderCoreTest, LogicalGeometryAndIndirectCommandsConsumeLaterProducedVer
 
     std::memcpy(input->bytes.data(), arguments, sizeof(arguments));
 
-    RenderGraph graph("logical_geometry_indirect");
+    RenderGraph graph(device->GetRDGContext(), "logical_geometry_indirect");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1722,7 +1722,7 @@ TEST_F(RenderCoreTest, LogicalIndirectCallbacksCannotSubstituteAnUndeclaredVersi
 
     for (uint32_t scenario = 0; scenario < 3; ++scenario)
     {
-        RenderGraph graph("indirect_version_mismatch");
+        RenderGraph graph(device->GetRDGContext(), "indirect_version_mismatch");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -1781,7 +1781,7 @@ TEST_F(RenderCoreTest, LogicalUploadsAndMipGenerationPreservePredecessorContents
 
     std::fill(input->bytes.begin(), input->bytes.end(), uint8_t(73));
 
-    RenderGraph graph("logical_upload_mips");
+    RenderGraph graph(device->GetRDGContext(), "logical_upload_mips");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1843,7 +1843,7 @@ TEST_F(RenderCoreTest, LogicalUploadsAndMipGenerationRejectMissingOrPartialSourc
 
     for (uint32_t scenario = 0; scenario < 4; ++scenario)
     {
-        RenderGraph graph("invalid_logical_upload");
+        RenderGraph graph(device->GetRDGContext(), "invalid_logical_upload");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -1910,7 +1910,7 @@ TEST_F(RenderCoreTest, MipGenerationRejectsImportedTexturesWithoutTransferSource
 
     for (const bool logical : {false, true})
     {
-        RenderGraph graph("mips_missing_source_usage");
+        RenderGraph graph(device->GetRDGContext(), "mips_missing_source_usage");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -1950,7 +1950,7 @@ TEST_F(RenderCoreTest, ContentGuaranteesCannotContradictReflectedAccess)
           std::pair{"buffer", RDGContentGuarantee::eConsumeProducedElements},
           std::pair{"buffer", static_cast<RDGContentGuarantee>(255)}})
     {
-        RenderGraph graph("invalid_content_guarantee");
+        RenderGraph graph(device->GetRDGContext(), "invalid_content_guarantee");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -1976,7 +1976,7 @@ TEST_F(RenderCoreTest, ViewDescriptorsPreserveVersionSchedulingAndReuseNativeVie
 {
     CreateTestShaderProgram(device, "intent");
 
-    RenderGraph graph("versioned_view_descriptors");
+    RenderGraph graph(device->GetRDGContext(), "versioned_view_descriptors");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -2052,7 +2052,7 @@ TEST_F(RenderCoreTest, PendingExtractionTicketsCanMoveOrBeDroppedBeforePublicati
 
             SCOPED_TRACE(dropTicket);
 
-            RenderGraph graph("pending_extraction_owner");
+            RenderGraph graph(device->GetRDGContext(), "pending_extraction_owner");
 
             ASSERT_TRUE(graph.Begin());
 
@@ -2097,7 +2097,7 @@ TEST_F(RenderCoreTest, PendingExtractionTicketsCanMoveOrBeDroppedBeforePublicati
 
             ASSERT_TRUE(graph.End());
 
-            RDGExecutor executor(device);
+            RDGExecutor executor(&device->GetRDGContext());
 
             ASSERT_TRUE(executor.Prepare(&graph));
 
@@ -2173,7 +2173,7 @@ TEST_F(RenderCoreTest, ImportedExtractionsSurviveOriginalGraphAndOwnerRelease)
 
     RDGExtractedTexture textureOwner;
     {
-        RenderGraph producer("extraction_producer");
+        RenderGraph producer(device->GetRDGContext(), "extraction_producer");
 
         ASSERT_TRUE(producer.Begin());
 
@@ -2209,7 +2209,7 @@ TEST_F(RenderCoreTest, ImportedExtractionsSurviveOriginalGraphAndOwnerRelease)
 
     TestBuffer* result       = Buffer();
 
-    RenderGraph consumer("extraction_consumer");
+    RenderGraph consumer(device->GetRDGContext(), "extraction_consumer");
 
     ASSERT_TRUE(consumer.Begin());
 
@@ -2298,7 +2298,7 @@ TEST_F(RenderCoreTest, FailedReplayPreservesPreviouslyPublishedExtractionAndCont
 
     std::fill(source->bytes.begin(), source->bytes.end(), uint8_t(23));
 
-    RenderGraph graph("published_extraction_failed_replay");
+    RenderGraph graph(device->GetRDGContext(), "published_extraction_failed_replay");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -2362,7 +2362,7 @@ TEST_F(RenderCoreTest, FailedReplayPreservesPreviouslyPublishedExtractionAndCont
 
     EXPECT_FALSE(destroyed.contains(id));
 
-    RenderGraph readerGraph("read_last_successful_result");
+    RenderGraph readerGraph(device->GetRDGContext(), "read_last_successful_result");
 
     ASSERT_TRUE(readerGraph.Begin());
 
@@ -2399,7 +2399,7 @@ TEST_F(RenderCoreTest, DeadPassesDoNotAllocateRunCallbacksOrKeepUnusedReadersAli
 
     CreateTestShaderProgram(device, "intent");
 
-    RenderGraph graph("dead_passes");
+    RenderGraph graph(device->GetRDGContext(), "dead_passes");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -2502,7 +2502,7 @@ TEST_F(RenderCoreTest, NonOverlappingBuffersReuseStorageAndReplayWithIndependent
 
     for (const bool reuse : {false, true})
     {
-        RenderGraph graph("reuse_buffers");
+        RenderGraph graph(device->GetRDGContext(), "reuse_buffers");
 
         ASSERT_TRUE(graph.SetOptimizations(true, reuse));
 
@@ -2598,7 +2598,7 @@ TEST_F(RenderCoreTest, PoolBudgetDoesNotReuseAllocationsBeforeEveryQueueComplete
 {
     CreateTestShaderProgram(device, "intent");
 
-    RenderGraph graph("bounded_pool");
+    RenderGraph graph(device->GetRDGContext(), "bounded_pool");
 
     RDGResourceManager* resources = graph.GetResourceManager();
 
@@ -2692,7 +2692,7 @@ TEST_F(RenderCoreTest, TextureViewCacheStaysBoundedAcrossResizeAndKeepsPooledVie
 {
     CreateTestShaderProgram(device, "intent");
 
-    RenderGraph graph("view_cache_resize");
+    RenderGraph graph(device->GetRDGContext(), "view_cache_resize");
 
     ASSERT_TRUE(graph.SetOptimizations(false, false));
 
@@ -2768,7 +2768,7 @@ TEST_F(RenderCoreTest, TextureViewCacheDropsImportsBeforeDeferredOwnerRelease)
 {
     CreateTestShaderProgram(device, "intent");
 
-    RenderGraph graph("view_cache_imports");
+    RenderGraph graph(device->GetRDGContext(), "view_cache_imports");
 
     ASSERT_TRUE(graph.SetOptimizations(false, false));
 
@@ -2822,7 +2822,7 @@ TEST_F(RenderCoreTest, TextureViewCacheDropsExtractionWithoutReleasingItsOwner)
 {
     CreateTestShaderProgram(device, "intent");
 
-    RenderGraph graph("view_cache_extraction");
+    RenderGraph graph(device->GetRDGContext(), "view_cache_extraction");
 
     ASSERT_TRUE(graph.SetOptimizations(false, false));
 
@@ -2875,7 +2875,7 @@ TEST_F(RenderCoreTest, TextureViewCacheDropsExtractionWithoutReleasingItsOwner)
 
 TEST_F(RenderCoreTest, TexturePoolAccountsMipsLayersSamplesAndBoundsResizeFamilies)
 {
-    RenderGraph graph("texture_budget");
+    RenderGraph graph(device->GetRDGContext(), "texture_budget");
 
     RDGResourceManager* resources = graph.GetResourceManager();
 
@@ -2943,7 +2943,7 @@ TEST_F(RenderCoreTest, TexturePoolAccountsMipsLayersSamplesAndBoundsResizeFamili
 
 TEST_F(RenderCoreTest, IdlePoolTrimKeepsTheNewestBuildWorkingSet)
 {
-    RenderGraph graph("idle_pool_trim");
+    RenderGraph graph(device->GetRDGContext(), "idle_pool_trim");
 
     RDGResourceManager* resources = graph.GetResourceManager();
 
@@ -2995,7 +2995,7 @@ TEST_F(RenderCoreTest, IdlePoolTrimKeepsTheNewestBuildWorkingSet)
 
 TEST_F(RenderCoreTest, PoolPrefersStableLogicalUsesAcrossOptionalPassesAndFallsBackForNewNames)
 {
-    RenderGraph graph("stable_pool_bindings");
+    RenderGraph graph(device->GetRDGContext(), "stable_pool_bindings");
     ASSERT_TRUE(graph.SetOptimizations(true, false));
     RDGResourceManager* resources = graph.GetResourceManager();
     RHIBuffer*          input     = Buffer();
@@ -3064,7 +3064,7 @@ TEST_F(RenderCoreTest, RetiredWorkingSetsKeepTheirPhaseWithoutForcingNewAllocati
     {
         SCOPED_TRACE(warmupSlots);
 
-        RenderGraph graph("stable_pool_phase");
+        RenderGraph graph(device->GetRDGContext(), "stable_pool_phase");
 
         RDGResourceManager* resources = graph.GetResourceManager();
 
@@ -3163,7 +3163,7 @@ TEST_F(RenderCoreTest, SteadyPoolKeepsEveryFrameSlotWorkingSetAboveTheBudget)
     {
         SCOPED_TRACE(testing::Message() << "slots=" << test.slots << " steady=" << test.steadyBuilds);
 
-        RenderGraph graph("steady_pool");
+        RenderGraph graph(device->GetRDGContext(), "steady_pool");
 
         RDGResourceManager* resources = graph.GetResourceManager();
 
@@ -3247,7 +3247,7 @@ TEST_F(RenderCoreTest, SteadyPoolTrimsOlderAllocationsByBudgetAndIdleAge)
     {
         SCOPED_TRACE(budgetLimited);
 
-        RenderGraph graph("steady_pool_ageing");
+        RenderGraph graph(device->GetRDGContext(), "steady_pool_ageing");
 
         RDGResourceManager* resources = graph.GetResourceManager();
 
@@ -3374,7 +3374,7 @@ TEST_F(RenderCoreTest, OverlapDescriptorMismatchAndExtractionPreventStorageReuse
 
     for (uint32_t scenario = 0; scenario < 3; ++scenario)
     {
-        RenderGraph graph("reuse_exclusions");
+        RenderGraph graph(device->GetRDGContext(), "reuse_exclusions");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -3462,7 +3462,7 @@ TEST_F(RenderCoreTest, TextureReusePreservesPhysicalBarriersViewsAndFailureRetir
 
     RHITexture* bridgeTexture = Texture(2);
 
-    RenderGraph graph("reuse_texture");
+    RenderGraph graph(device->GetRDGContext(), "reuse_texture");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -3613,7 +3613,7 @@ TEST_F(RenderCoreTest, NewLogicalOccupantsCannotInheritInitializationAndGraphsKe
 
     TestBuffer* output = Buffer();
 
-    RenderGraph graph("logical_contents_and_tracker");
+    RenderGraph graph(device->GetRDGContext(), "logical_contents_and_tracker");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -3661,7 +3661,7 @@ TEST_F(RenderCoreTest, NewLogicalOccupantsCannotInheritInitializationAndGraphsKe
 
     ASSERT_TRUE(graph.End());
 
-    RDGExecutor foreign(device);
+    RDGExecutor foreign(&device->GetRDGContext());
 
     RHICommandList list;
 
@@ -3705,7 +3705,7 @@ TEST_F(RenderCoreTest, ShuffledLiveChainsMatchByteOracleWithCullingAndReuseEnabl
 
             std::fill(bridgeBuffer->bytes.begin(), bridgeBuffer->bytes.end(), uint8_t(19));
 
-            RenderGraph graph("shuffled_lifetimes");
+            RenderGraph graph(device->GetRDGContext(), "shuffled_lifetimes");
 
             ASSERT_TRUE(graph.SetOptimizations(optimize, optimize));
 
@@ -3805,7 +3805,7 @@ TEST_P(RDGPoolFrameCountTest, ZeroBudgetRetirementProtectsEveryFrameSlot)
 {
     CreateTestShaderProgram(device, "intent");
 
-    RenderGraph graph("pool_frame_slots");
+    RenderGraph graph(device->GetRDGContext(), "pool_frame_slots");
 
     RDGResourceManager* resources = graph.GetResourceManager();
 
@@ -3968,7 +3968,7 @@ TEST_P(RDGPoolFrameCountTest, FailedFrameWaitDoesNotBeginOrRetireTheSlot)
 
     EXPECT_EQ(rhi->completed, (std::array<uint64_t, 3>{}));
 
-    RenderGraph graph("blocked_frame");
+    RenderGraph graph(device->GetRDGContext(), "blocked_frame");
 
     ASSERT_TRUE(graph.Begin());
 

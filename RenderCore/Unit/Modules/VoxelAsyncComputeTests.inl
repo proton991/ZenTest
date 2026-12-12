@@ -20,7 +20,7 @@ TEST_P(VoxelAsyncResetTest, OwnerResetRespectsComputeQueueSupport)
     volumes.Init();
     for (RDGQueuePreference preference : {RDGQueuePreference::eDefault, RDGQueuePreference::ePreferAsyncCompute})
     {
-        RenderGraph graph("voxel_reset_preference");
+        RenderGraph graph(device->GetRDGContext(), "voxel_reset_preference");
         ASSERT_TRUE(graph.Begin());
         volumes.RequestVoxelization();
         EXPECT_TRUE(volumes.BeginVolumeUpdate(graph, preference));

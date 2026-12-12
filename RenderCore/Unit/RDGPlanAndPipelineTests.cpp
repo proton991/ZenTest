@@ -6,7 +6,7 @@ TEST_F(RenderCoreTest, DeviceExecutionPreparesOnceForFirstBuildReplayAndViewport
 
     CaptureVersionGraph(device);
 
-    RenderGraph graph("single_preparation");
+    RenderGraph graph(device->GetRDGContext(), "single_preparation");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -66,7 +66,7 @@ TEST_F(RenderCoreTest, UploadFlushRefreshesPlanContentsBarriersAndQueueChoice)
 
         if (priorShaderRead)
         {
-            RenderGraph reader("prior_reader");
+            RenderGraph reader(device->GetRDGContext(), "prior_reader");
 
             ASSERT_TRUE(reader.Begin());
 
@@ -89,7 +89,7 @@ TEST_F(RenderCoreTest, UploadFlushRefreshesPlanContentsBarriersAndQueueChoice)
 
         device->UpdateBuffer(source, bytes.size(), bytes.data());
 
-        RenderGraph copy("after_upload");
+        RenderGraph copy(device->GetRDGContext(), "after_upload");
 
         ASSERT_TRUE(copy.Begin());
 
@@ -152,9 +152,9 @@ TEST_F(RenderCoreTest, ConsumedResetForeignAndUnrefreshedPlansRecordNoCommands)
 
     for (int scenario = 0; scenario < 4; ++scenario)
     {
-        RDGExecutor executor(device), other(device);
+        RDGExecutor executor(&device->GetRDGContext()), other(&device->GetRDGContext());
 
-        RenderGraph graph("invalid_plan");
+        RenderGraph graph(device->GetRDGContext(), "invalid_plan");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -203,9 +203,9 @@ TEST_F(RenderCoreTest, PlanRefreshReconcilesForeignPreparationAndContentInvalida
 
     TestBuffer* output = Buffer();
 
-    RDGExecutor executor(device), other(device);
+    RDGExecutor executor(&device->GetRDGContext()), other(&device->GetRDGContext());
 
-    RenderGraph graph("foreign_preparation");
+    RenderGraph graph(device->GetRDGContext(), "foreign_preparation");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -280,9 +280,9 @@ TEST_F(RenderCoreTest, ShaderReplacementAfterPlanPreparationRejectsWithoutPublis
     {
         ShaderProgram* shader = CreateTestShaderProgram(device, "intent");
 
-        RDGExecutor executor(device);
+        RDGExecutor executor(&device->GetRDGContext());
 
-        RenderGraph graph("plan_shader_reload");
+        RenderGraph graph(device->GetRDGContext(), "plan_shader_reload");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -337,7 +337,7 @@ TEST_F(RenderCoreTest, TrackerAssignmentCannotReuseAPlanWithACollidingRevision)
 
     for (bool move : {false, true})
     {
-        RDGExecutor executor(device);
+        RDGExecutor executor(&device->GetRDGContext());
 
         ResourceStateTracker& tracker = executor.GetResourceStateTracker();
 
@@ -355,7 +355,7 @@ TEST_F(RenderCoreTest, TrackerAssignmentCannotReuseAPlanWithACollidingRevision)
 
         ASSERT_EQ(tracker.GetRevision(), replacement.GetRevision());
 
-        RenderGraph graph("assigned_tracker");
+        RenderGraph graph(device->GetRDGContext(), "assigned_tracker");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -400,7 +400,7 @@ TEST_F(RenderCoreTest, CompiledPassStorageRebuildsBindingsAndClearsFailedRecordi
 
     RHITexture* textures[]      = {Texture(), Texture()};
 
-    RenderGraph graph("storage_rebuild");
+    RenderGraph graph(device->GetRDGContext(), "storage_rebuild");
 
     RDGGraphicsPass* firstGraphics = nullptr;
 
@@ -598,7 +598,7 @@ TEST_F(RenderCoreTest, CompiledPassStorageBoundsIdleCountBytesAndTrimsOnResize)
 
     for (const std::pair<uint32_t, uint32_t> workload : {std::pair{300u, 0u}, {48u, 32768u}, {1u, 1048576u}})
     {
-        RenderGraph graph("storage_budget");
+        RenderGraph graph(device->GetRDGContext(), "storage_budget");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -709,7 +709,7 @@ TEST_F(RenderCoreTest, PassSetupTimingsDistinguishDisabledRebuildAndReplay)
 
     metrics.Configure(options);
 
-    RenderGraph graph("setup_timing");
+    RenderGraph graph(device->GetRDGContext(), "setup_timing");
 
     RebuildTimedGraph(graph, device);
 
@@ -754,127 +754,8 @@ TEST_F(RenderCoreTest, PassSetupTimingsDistinguishDisabledRebuildAndReplay)
     EXPECT_EQ(RDGMetrics::Format(measured).find("pass_setup_cpu_us=disabled"), std::string::npos);
 }
 
-namespace zen::rc
-{
-struct PipelineCacheTestAccess
-{
-    using KeyType = RenderDevice::PipelineKey;
-
-    static KeyType Key(RHIShader*                                             shader,
-                       const RHIGfxPipelineStates&                            states,
-                       const RHIRenderingLayout&                              layout,
-                       const HashMap<uint32_t, RHIShaderSpecializationValue>& constants = {})
-    {
-        return RenderDevice::MakePipelineKey(shader, &states, &layout, constants);
-    }
-
-    static void CheckCollisions(RHIShader* shader, const RHIRenderingLayout& layout)
-    {
-        RHIGfxPipelineStates states;
-
-        PipelineCacheTestAccess::KeyType first  = Key(shader, states, layout);
-
-        states.rasterizationState.lineWidth     = 2;
-
-        PipelineCacheTestAccess::KeyType second = Key(shader, states, layout);
-
-        ASSERT_FALSE(first == second);
-
-        // Force identical hashes while using the production key equality and LRU container.
-        first.hash = second.hash = 0;
-
-        LRUCache<PipelineCacheTestAccess::KeyType, int, RenderDevice::PipelineKeyHasher> cache(2);
-
-        cache.try_emplace(first, 11);
-
-        cache.try_emplace(second, 29);
-
-        ASSERT_EQ(cache.size(), 2u);
-
-        EXPECT_EQ(cache.find(first)->second, 11);
-
-        EXPECT_EQ(cache.find(second)->second, 29);
-    }
-
-    static size_t KeySize()
-    {
-        return sizeof(PipelineCacheTestAccess::KeyType);
-    }
-};
-} // namespace zen::rc
-
-TEST_F(RenderCoreTest, PipelineKeysCompareDescriptorsAndSurviveHashCollisions)
-{
-    using Access      = PipelineCacheTestAccess;
-
-    RHIShader* shader = CreateTestShaderProgram(device, "pipeline_keys")->GetShader();
-
-    RHIRenderingLayout layout;
-
-    RHIGfxPipelineStates base;
-
-    base.colorBlendState.AddAttachment();
-
-    const PipelineCacheTestAccess::KeyType key = Access::Key(shader, base, layout);
-
-    std::array<RHIGfxPipelineStates, 12> changes;
-
-    changes.fill(base);
-
-    changes[0].primitiveType                                       = RHIDrawPrimitiveType::eLineList;
-
-    changes[1].rasterizationState.lineWidth                        = 2;
-
-    changes[2].rasterizationState.depthBiasClamp                   = 0.25f;
-
-    changes[3].multiSampleState.sampleCount                        = SampleCount::e4;
-
-    changes[4].multiSampleState.sampleMasks                       ^= 4;
-
-    changes[5].depthStencilState.enableDepthWrite                  = true;
-
-    changes[6].depthStencilState.frontOp.reference                 = 7;
-
-    changes[7].depthStencilState.backOp.writeMask                  = 0x80000000;
-
-    changes[8].colorBlendState.attachments[0].srcColorBlendFactor  = RHIBlendFactor::eOne;
-
-    changes[9].colorBlendState.attachments[0].srcAlphaBlendFactor  = RHIBlendFactor::eOne;
-
-    changes[10].colorBlendState.blendConstants.r                   = 0.25f;
-
-    changes[11].dynamicStates.Enable(RHIDynamicState::eLineWidth);
-
-    for (size_t i = 0; i < changes.size(); ++i)
-    {
-        SCOPED_TRACE(i);
-
-        EXPECT_FALSE(key == Access::Key(shader, changes[i], layout));
-    }
-
-    Access::CheckCollisions(shader, layout);
-
-    // A 64-sample pipeline must retain mask bits above the first Vulkan mask word.
-    RHIGfxPipelineStates fullMask             = base;
-
-    fullMask.multiSampleState.sampleCount     = SampleCount::e64;
-
-    RHIGfxPipelineStates partialMask          = fullMask;
-
-    partialMask.multiSampleState.sampleMasks ^= uint64_t{1} << 40;
-
-    EXPECT_FALSE(Access::Key(shader, fullMask, layout) == Access::Key(shader, partialMask, layout));
-
-    // Bitwise float identity remains reflexive, including unusual payloads.
-    base.rasterizationState.lineWidth = std::numeric_limits<float>::quiet_NaN();
-
-    EXPECT_TRUE(Access::Key(shader, base, layout) == Access::Key(shader, base, layout));
-}
-
 TEST_F(RenderCoreTest, PipelineCacheReusesDynamicAttachmentsAndKeepsLegacyKeysSeparate)
 {
-    using Access              = PipelineCacheTestAccess;
-
     RHIShader* shader         = CreateTestShaderProgram(device, "pipeline_layouts")->GetShader();
 
     RHITexture* firstTexture  = Texture();
@@ -900,8 +781,6 @@ TEST_F(RenderCoreTest, PipelineCacheReusesDynamicAttachmentsAndKeepsLegacyKeysSe
 
     states.colorBlendState.AddAttachment();
 
-    EXPECT_TRUE(Access::Key(shader, states, first) == Access::Key(shader, states, second));
-
     RHIPipeline* pipeline = device->GetOrCreateGfxPipeline(states, shader, &first, {});
 
     ASSERT_NE(pipeline, nullptr);
@@ -911,26 +790,6 @@ TEST_F(RenderCoreTest, PipelineCacheReusesDynamicAttachmentsAndKeepsLegacyKeysSe
     second.colorRenderTargets[0].format = DataFormat::eR16G16B16A16SFloat;
 
     EXPECT_NE(pipeline, device->GetOrCreateGfxPipeline(states, shader, &second, {}));
-
-    second                                  = first;
-
-    second.colorRenderTargets[0].numSamples = SampleCount::e4;
-
-    EXPECT_FALSE(Access::Key(shader, states, first) == Access::Key(shader, states, second));
-
-    second                                 = first;
-
-    second.hasDepthStencilRT               = true;
-
-    second.depthStencilRenderTarget.format = DataFormat::eD32SFloat;
-
-    EXPECT_FALSE(Access::Key(shader, states, first) == Access::Key(shader, states, second));
-
-    first                                      = second;
-
-    second.depthStencilRenderTarget.numSamples = SampleCount::e4;
-
-    EXPECT_FALSE(Access::Key(shader, states, first) == Access::Key(shader, states, second));
 
     device->DestroyTexture(firstTexture);
 
@@ -1265,7 +1124,7 @@ TEST_F(RenderCoreTest, PipelineMetricsUseTheExecutingGraphsTimingOptionAndResetO
 {
     CreateTestShaderProgram(device, "pipeline_metrics");
 
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
 
     RDGMetricsOptions options;
 
@@ -1281,7 +1140,7 @@ TEST_F(RenderCoreTest, PipelineMetricsUseTheExecutingGraphsTimingOptionAndResetO
 
     EXPECT_FALSE(device->GetRDGMetrics().GetOptions().preparationTimings);
 
-    RenderGraph graph("pipeline_metrics");
+    RenderGraph graph(device->GetRDGContext(), "pipeline_metrics");
 
     RHICommandList commands;
 

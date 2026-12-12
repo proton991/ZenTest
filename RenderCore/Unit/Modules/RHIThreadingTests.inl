@@ -436,7 +436,7 @@ TEST_F(RenderCoreTest, RetirementDuringRollbackCannotReappearFromPrivateState)
     RDGSubmissionTestAccess::Tracker(*device).UpdateTextureState(
         texture, RHIAccessMode::eReadWrite, RHITextureUsage::eTransferDst,
         RHIFlags<RHIPipelineStageFlagBits>(RHIPipelineStageFlagBits::eTransfer));
-    RenderGraph graph("retirement_rollback");
+    RenderGraph graph(device->GetRDGContext(), "retirement_rollback");
     ASSERT_TRUE(graph.Begin());
     graph.AddComputePass(IntentPass()).RecordPassCommands([this, texture](RDGPassCmdEncoder& encoder) {
         texture->ReleaseReference();

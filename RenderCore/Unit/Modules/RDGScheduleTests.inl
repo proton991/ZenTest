@@ -73,7 +73,7 @@ void ExpectPredecessor(const RDGSchedule& schedule, uint32_t source, uint32_t de
 
 TEST_P(RDGScheduleTest, GraphicsComputeGraphicsPreservesProducerDependencies)
 {
-    RenderGraph graph("graphics_compute_graphics");
+    RenderGraph graph(device->GetRDGContext(), "graphics_compute_graphics");
     ASSERT_TRUE(graph.Begin());
     RDGResourceManager* resources = graph.GetResourceManager();
     const RDGBuffer     first     = resources->CreateBuffer(LogicalBuffer());
@@ -82,7 +82,7 @@ TEST_P(RDGScheduleTest, GraphicsComputeGraphicsPreservesProducerDependencies)
     AddScheduledBufferPass(graph, "compute", RHICommandContextType::eAsyncCompute, first, second);
     AddScheduledBufferPass(graph, "graphics_consumer", RHICommandContextType::eGraphics, second);
     ASSERT_TRUE(graph.End());
-    RDGExecutor                      executor(device);
+    RDGExecutor                      executor(&device->GetRDGContext());
     RDGExecutionPlanTestAccess::Plan plan;
     ASSERT_TRUE(RDGExecutionPlanTestAccess::Prepare(executor, graph, plan));
     ASSERT_EQ(plan.schedule.groups.size(), 3u);
@@ -103,7 +103,7 @@ TEST_P(RDGScheduleTest, QueueOrderStartsForksAndDefersJoinsWithoutChangingVersio
     {
         ASSERT_TRUE(device->SetAsyncComputeMode(policy));
 
-        RenderGraph graph("queue_aware_fork_join");
+        RenderGraph graph(device->GetRDGContext(), "queue_aware_fork_join");
 
         for (uint32_t repeat = 0; repeat < 3; ++repeat)
         {
@@ -171,7 +171,7 @@ TEST_P(RDGScheduleTest, QueueOrderStartsForksAndDefersJoinsWithoutChangingVersio
 
 TEST_P(RDGScheduleTest, GraphicsBetweenComputeChainsDoesNotPreemptIndependentGraphics)
 {
-    RenderGraph graph("defer_intermediate_compute_join");
+    RenderGraph graph(device->GetRDGContext(), "defer_intermediate_compute_join");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -221,7 +221,7 @@ TEST_P(RDGScheduleTest, GraphicsBetweenComputeChainsDoesNotPreemptIndependentGra
 
 TEST_P(RDGScheduleTest, ResetAndComputeCoalesceWithoutMakingIndependentGraphicsWait)
 {
-    RenderGraph graph("voxel_shape");
+    RenderGraph graph(device->GetRDGContext(), "voxel_shape");
     ASSERT_TRUE(graph.Begin());
     RDGResourceManager* resources = graph.GetResourceManager();
     const RDGTexture    volume    = resources->CreateTexture(LogicalTexture());
@@ -274,14 +274,14 @@ TEST_P(RDGScheduleTest, ResetAndComputeCoalesceWithoutMakingIndependentGraphicsW
 
 TEST_P(RDGScheduleTest, IndependentReadyWorkCannotDelayAnEarlierProducerSignal)
 {
-    RenderGraph graph("signal_boundary");
+    RenderGraph graph(device->GetRDGContext(), "signal_boundary");
     ASSERT_TRUE(graph.Begin());
     const RDGBuffer buffer = graph.GetResourceManager()->CreateBuffer(LogicalBuffer());
     AddScheduledBufferPass(graph, "producer", RHICommandContextType::eGraphics, {}, buffer);
     AddScheduledBufferPass(graph, "consumer", RHICommandContextType::eAsyncCompute, buffer);
     AddScheduledBufferPass(graph, "independent_ready_graphics", RHICommandContextType::eGraphics);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ASSERT_TRUE(executor.Prepare(&graph));
     const RDGSchedule& schedule    = graph.GetSchedule();
     const uint32_t     producer    = ScheduledGroup(schedule, 0);
@@ -300,7 +300,7 @@ TEST_P(RDGScheduleTest, CoalescingRequiresEveryForeignConsumerToDependOnTheAppen
     {
         SCOPED_TRACE(scenario);
 
-        RenderGraph graph("consumer_dominance");
+        RenderGraph graph(device->GetRDGContext(), "consumer_dominance");
 
         ASSERT_TRUE(graph.Begin());
 
@@ -383,7 +383,7 @@ TEST_P(RDGScheduleTest, CoalescingRequiresEveryForeignConsumerToDependOnTheAppen
 
 TEST_P(RDGScheduleTest, CoalescedGroupKeepsItsNewForeignConsumerBoundary)
 {
-    RenderGraph graph("coalesced_consumer_frontier");
+    RenderGraph graph(device->GetRDGContext(), "coalesced_consumer_frontier");
 
     ASSERT_TRUE(graph.Begin());
 
@@ -444,7 +444,7 @@ TEST_P(RDGScheduleTest, CoalescedGroupKeepsItsNewForeignConsumerBoundary)
 
 TEST_P(RDGScheduleTest, ReadyGroupsExtendNativeQueueRunsWithoutMovingTheirDependencies)
 {
-    RenderGraph graph("stable_queue_runs");
+    RenderGraph graph(device->GetRDGContext(), "stable_queue_runs");
 
     for (uint32_t repeat = 0; repeat < 3; ++repeat)
     {
@@ -518,7 +518,7 @@ TEST_P(RDGScheduleTest, IndependentQueuesNeverShareBufferOrTextureStorage)
     {
         for (bool texture : {false, true})
         {
-            RenderGraph graph("allocation_gate");
+            RenderGraph graph(device->GetRDGContext(), "allocation_gate");
             ASSERT_TRUE(graph.Begin());
             RDGResourceManager* resources = graph.GetResourceManager();
             RDGResource         first, second;
@@ -550,7 +550,7 @@ TEST_P(RDGScheduleTest, IndependentQueuesNeverShareBufferOrTextureStorage)
                                        b);
             }
             ASSERT_TRUE(graph.End());
-            RDGExecutor executor(device);
+            RDGExecutor executor(&device->GetRDGContext());
             ASSERT_TRUE(executor.Prepare(&graph));
             const bool multiple = mode == 1;
             EXPECT_EQ(graph.GetSchedule().usesMultipleQueues, multiple);
@@ -572,7 +572,7 @@ TEST_P(RDGScheduleTest, MultiQueueGraphReusesDisjointLifetimesWithinEachQueue)
 
             SCOPED_TRACE(reuse);
 
-            RenderGraph graph("queue_local_reuse");
+            RenderGraph graph(device->GetRDGContext(), "queue_local_reuse");
 
             ASSERT_TRUE(graph.SetOptimizations(true, reuse));
 
@@ -613,7 +613,7 @@ TEST_P(RDGScheduleTest, MultiQueueGraphReusesDisjointLifetimesWithinEachQueue)
 
             ASSERT_TRUE(graph.End());
 
-            RDGExecutor executor(device);
+            RDGExecutor executor(&device->GetRDGContext());
 
             ASSERT_TRUE(executor.Prepare(&graph));
 
@@ -651,7 +651,7 @@ TEST_P(RDGScheduleTest, ResourceUsedByBothQueuesCannotDonateStorageAfterItsLastU
         {
             ASSERT_TRUE(device->SetAsyncComputeMode(policy));
 
-            RenderGraph graph("cross_queue_reuse_exclusion");
+            RenderGraph graph(device->GetRDGContext(), "cross_queue_reuse_exclusion");
 
             ASSERT_TRUE(graph.Begin());
 
@@ -718,7 +718,7 @@ TEST_P(RDGScheduleTest, ResourceUsedByBothQueuesCannotDonateStorageAfterItsLastU
 
             ASSERT_TRUE(graph.End());
 
-            RDGExecutor executor(device);
+            RDGExecutor executor(&device->GetRDGContext());
 
             ASSERT_TRUE(executor.Prepare(&graph));
 
@@ -737,7 +737,7 @@ TEST_P(RDGScheduleTest, ResourceUsedByBothQueuesCannotDonateStorageAfterItsLastU
 TEST_P(RDGScheduleTest, AllReadersAndWritersRemainDependenciesAcrossQueues)
 {
     TestBuffer* physical = Buffer();
-    RenderGraph graph("raw_war_waw");
+    RenderGraph graph(device->GetRDGContext(), "raw_war_waw");
     ASSERT_TRUE(graph.Begin());
     const RDGBuffer buffer = graph.GetResourceManager()->ImportHostWrittenBuffer(physical);
     AddScheduledBufferPass(graph, "old_reader", RHICommandContextType::eAsyncCompute, buffer);
@@ -745,7 +745,7 @@ TEST_P(RDGScheduleTest, AllReadersAndWritersRemainDependenciesAcrossQueues)
     AddScheduledBufferPass(graph, "new_reader", RHICommandContextType::eAsyncCompute, buffer);
     AddScheduledBufferPass(graph, "overwrite", RHICommandContextType::eGraphics, {}, buffer);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ASSERT_TRUE(executor.Prepare(&graph));
     const RDGSchedule& schedule = graph.GetSchedule();
     ASSERT_EQ(schedule.groups.size(), 4u);
@@ -761,7 +761,7 @@ TEST_P(RDGScheduleTest, LayoutChangeWaitsForEveryReaderAndEstablishesTheNextLayo
 {
     RHITexture* physical = Texture();
     RHITexture* output   = Texture();
-    RenderGraph graph("reader_layout_epochs");
+    RenderGraph graph(device->GetRDGContext(), "reader_layout_epochs");
     ASSERT_TRUE(graph.Begin());
     RDGResourceManager* resources = graph.GetResourceManager();
     const RDGTexture    texture   = resources->ImportTexture(physical, RDGImportContents::eDefined);
@@ -784,7 +784,7 @@ TEST_P(RDGScheduleTest, LayoutChangeWaitsForEveryReaderAndEstablishesTheNextLayo
     last.BindSampledTexture("texture", nullptr, texture);
     graph.AddComputePass(last);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     executor.GetResourceStateTracker().UpdateTextureState(
         physical, RHIAccessMode::eRead, RHITextureUsage::eSampled,
         RHIFlags<RHIPipelineStageFlagBits>(RHIPipelineStageFlagBits::eFragmentShader));
@@ -803,7 +803,7 @@ TEST_P(RDGScheduleTest, InitialLayoutOwnerAndPlanSnapshotRefreshWithExternalStat
 {
     using Access         = RDGExecutionPlanTestAccess;
     RHITexture* physical = Texture();
-    RenderGraph graph("initial_layout_refresh");
+    RenderGraph graph(device->GetRDGContext(), "initial_layout_refresh");
     ASSERT_TRUE(graph.Begin());
     const RDGTexture texture = graph.GetResourceManager()->ImportTexture(physical, RDGImportContents::eDefined);
     for (RDGQueuePreference preference : {RDGQueuePreference::eDefault, RDGQueuePreference::ePreferAsyncCompute})
@@ -814,7 +814,7 @@ TEST_P(RDGScheduleTest, InitialLayoutOwnerAndPlanSnapshotRefreshWithExternalStat
         graph.AddComputePass(pass);
     }
     ASSERT_TRUE(graph.End());
-    RDGExecutor  executor(device), other(device);
+    RDGExecutor  executor(&device->GetRDGContext()), other(&device->GetRDGContext());
     Access::Plan plan;
     ASSERT_TRUE(Access::Prepare(executor, graph, plan));
     EXPECT_TRUE(HasScheduledDependency(plan.schedule, 1, 0, RDGDependencyReason::eLayoutChange));
@@ -835,7 +835,7 @@ TEST_P(RDGScheduleTest, InitialLayoutOwnerAndPlanSnapshotRefreshWithExternalStat
 
 TEST_P(RDGScheduleTest, IndirectAndExtractionAccessesSurviveGrouping)
 {
-    RenderGraph graph("indirect_and_extract");
+    RenderGraph graph(device->GetRDGContext(), "indirect_and_extract");
     ASSERT_TRUE(graph.Begin());
     RDGResourceManager* resources = graph.GetResourceManager();
     const RDGBuffer     arguments = resources->CreateBuffer(LogicalBuffer());
@@ -846,7 +846,7 @@ TEST_P(RDGScheduleTest, IndirectAndExtractionAccessesSurviveGrouping)
     graph.AddGraphicsPass(draw);
     RDGExtractedBuffer owner = resources->QueueBufferExtraction(arguments);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ASSERT_TRUE(executor.Prepare(&graph));
     EXPECT_FALSE(owner);
     const RDGSchedule& schedule = graph.GetSchedule();
@@ -869,8 +869,8 @@ TEST_P(RDGScheduleTest, IndirectAndExtractionAccessesSurviveGrouping)
 TEST_P(RDGScheduleTest, RebuildRestoresReuseAndTransferRefreshReplacesQueuePlacement)
 {
     using Access = RDGExecutionPlanTestAccess;
-    RenderGraph graph("reuse_reset");
-    RDGExecutor executor(device);
+    RenderGraph graph(device->GetRDGContext(), "reuse_reset");
+    RDGExecutor executor(&device->GetRDGContext());
     for (bool multiple : {true, false})
     {
         ASSERT_TRUE(graph.Begin());
@@ -908,7 +908,7 @@ TEST_P(RDGScheduleTest, RebuildRestoresReuseAndTransferRefreshReplacesQueuePlace
 
 TEST_P(RDGScheduleTest, FailureToAllocateSecondIndependentResourceDoesNotPublishExtraction)
 {
-    RenderGraph graph("multi_queue_allocation_failure");
+    RenderGraph graph(device->GetRDGContext(), "multi_queue_allocation_failure");
     ASSERT_TRUE(graph.Begin());
     RDGResourceManager* resources = graph.GetResourceManager();
     const RDGBuffer     a         = resources->CreateBuffer(LogicalBuffer());
@@ -918,7 +918,7 @@ TEST_P(RDGScheduleTest, FailureToAllocateSecondIndependentResourceDoesNotPublish
     RDGExtractedBuffer output = resources->QueueBufferExtraction(b);
     ASSERT_TRUE(graph.End());
     rhi->failBufferCreationAt = rhi->bufferCreations + 2;
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     EXPECT_FALSE(executor.Prepare(&graph));
     EXPECT_EQ(graph.GetResult().code, RDGErrorCode::eAllocation);
     EXPECT_FALSE(output);
@@ -933,8 +933,8 @@ INSTANTIATE_TEST_SUITE_P(InlineAndThreaded,
 
 TEST_P(RDGScheduleTest, PooledGraphicsStateRefreshCannotEnableUnsafeMultiQueueReuse)
 {
-    RenderGraph         graph("pooled_state_refresh");
-    RDGExecutor         executor(device);
+    RenderGraph         graph(device->GetRDGContext(), "pooled_state_refresh");
+    RDGExecutor         executor(&device->GetRDGContext());
     RDGResourceManager* resources   = graph.GetResourceManager();
     RDGTextureDesc      description = LogicalTexture();
     description.usageFlags.SetFlags(RHITextureUsageFlagBits::eTransferSrc, RHITextureUsageFlagBits::eTransferDst,
@@ -975,9 +975,9 @@ TEST_P(RDGScheduleTest, PooledGraphicsStateRefreshCannotEnableUnsafeMultiQueueRe
 
 TEST_P(RDGScheduleTest, QueueLocalReuseSurvivesPooledTransferToGraphicsRefresh)
 {
-    RenderGraph graph("queue_local_pool_refresh");
+    RenderGraph graph(device->GetRDGContext(), "queue_local_pool_refresh");
 
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
 
     RDGResourceManager* resources = graph.GetResourceManager();
 
@@ -1039,7 +1039,7 @@ TEST_P(RDGScheduleTest, BindlessSceneTextureReadsRetainProducerEdgesAndResourceS
 {
     HeapVector<RHITexture*> textures{Texture(), Texture()};
     RHISampler*             sampler = rhi->CreateSampler({});
-    RenderGraph             graph("scene_texture_dependencies");
+    RenderGraph             graph(device->GetRDGContext(), "scene_texture_dependencies");
     ASSERT_TRUE(graph.Begin());
     graph.AddTransferPass("upload_materials").ClearTexture(textures[0], Color(0.f)).ClearTexture(textures[1], Color(1.f));
     RDGComputePassDesc compute = IntentPass();
@@ -1047,7 +1047,7 @@ TEST_P(RDGScheduleTest, BindlessSceneTextureReadsRetainProducerEdgesAndResourceS
     BindSceneTextureArray(compute, sampler, {textures[0]->GetDefaultView(), textures[1]->GetDefaultView()});
     graph.AddComputePass(compute);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ASSERT_TRUE(executor.Prepare(&graph));
     const RDGSchedule& schedule = graph.GetSchedule();
     ASSERT_EQ(schedule.groups.size(), 2u);
@@ -1074,7 +1074,7 @@ TEST_P(RDGScheduleCapabilityTest, FallbackChoosesReusePolicyBeforeAnyAllocation)
 {
     const int   scenario = std::get<1>(GetParam());
     const bool  multiple = scenario == 0 || scenario == 5 || scenario == 6;
-    RenderGraph graph("placement_fallback");
+    RenderGraph graph(device->GetRDGContext(), "placement_fallback");
     ASSERT_TRUE(graph.Begin());
     RDGResourceManager* resources = graph.GetResourceManager();
     const RDGBuffer     a         = resources->CreateBuffer(LogicalBuffer());
@@ -1082,7 +1082,7 @@ TEST_P(RDGScheduleCapabilityTest, FallbackChoosesReusePolicyBeforeAnyAllocation)
     AddScheduledBufferPass(graph, "preferred", RHICommandContextType::eAsyncCompute, {}, a);
     AddScheduledBufferPass(graph, "graphics", RHICommandContextType::eGraphics, {}, b);
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ASSERT_TRUE(executor.Prepare(&graph));
     EXPECT_EQ(graph.GetSchedule().usesMultipleQueues, multiple);
     EXPECT_EQ(graph.GetSchedule().groups.size(), multiple ? 2u : 1u);
@@ -1108,7 +1108,7 @@ protected:
 
 TEST_P(RDGScheduleAliasedQueueTest, ComputeTransferAliasRetainsProducerOrder)
 {
-    RenderGraph graph("compute_transfer_alias");
+    RenderGraph graph(device->GetRDGContext(), "compute_transfer_alias");
     ASSERT_TRUE(graph.Begin());
     TestBuffer*         physical    = Buffer();
     RDGResourceManager* resources   = graph.GetResourceManager();
@@ -1121,7 +1121,7 @@ TEST_P(RDGScheduleAliasedQueueTest, ComputeTransferAliasRetainsProducerOrder)
         .SetQueuePreference(RDGQueuePreference::ePreferAsyncCompute)
         .CopyBuffer(middle, destination, {0, 0, 64});
     ASSERT_TRUE(graph.End());
-    RDGExecutor executor(device);
+    RDGExecutor executor(&device->GetRDGContext());
     ASSERT_TRUE(executor.Prepare(&graph));
     const RDGSchedule& schedule = graph.GetSchedule();
     ASSERT_EQ(schedule.groups.size(), 2u);
