@@ -1,11 +1,11 @@
 #include "RenderCoreUnitFixture.h"
-#include "Graphics/RenderCore/V2/Features/WorkspaceFeature.h"
-#include "Graphics/RenderCore/V2/Features/SkyboxFeature.h"
-#include "Graphics/RenderCore/V2/Features/SceneCullingFeature.h"
-#include "Graphics/RenderCore/V2/Features/GBufferFeature.h"
-#include "Graphics/RenderCore/V2/Features/LightingFeature.h"
-#include "Graphics/RenderCore/V2/Features/ForwardFeature.h"
-#include "Graphics/RenderCore/V2/Features/ToneMappingFeature.h"
+#include "ZenRender/Features/WorkspaceFeature.h"
+#include "ZenRender/Features/SkyboxFeature.h"
+#include "ZenRender/Features/SceneCullingFeature.h"
+#include "ZenRender/Features/GBufferFeature.h"
+#include "ZenRender/Features/LightingFeature.h"
+#include "ZenRender/Features/ForwardFeature.h"
+#include "ZenRender/Features/ToneMappingFeature.h"
 
 namespace zen::test::rc_unit
 {
@@ -83,7 +83,7 @@ void RegisterReflectedShader(TestRHI& rhi, NameID name, RHIShaderCreateInfo info
 
 ShaderProgram* CreateTestShaderProgram(RenderDevice* device, NameID name)
 {
-    ShaderProgram* program = ShaderProgramManager::GetInstance().CreateShaderProgram(device, name);
+    ShaderProgram* program = device->GetShaderProgramManager().CreateShaderProgram(name);
 
     EXPECT_TRUE(program->Init());
 
@@ -123,17 +123,14 @@ void RenderCoreTest::InitializeDevice(RHIViewport*              viewport,
 
     rhi->info.maxComputeWorkGroupSize        = {1024, 1024, 64};
 
-    GDynamicRHI                              = rhi;
-
-    device                                   = ZEN_NEW() RenderDevice(RHIAPIType::eVulkan, frameCount, mode, asyncMode);
-
+    device                                   = ZEN_NEW() RenderDevice(MakeUnique<RHICommandListExecutor>(rhi, mode, frameCount),
+                                                                      asyncMode == AsyncComputeMode::eAuto, SPV_SHADER_PATH);
+    ConfigureShaderVariants(*device, RenderConfig::GetInstance().hybridHitStream);
     device->Init(viewport);
 }
 
 void RenderCoreTest::TearDown()
 {
-    ShaderProgramManager::GetInstance().Destroy();
-
     device->Destroy();
 
     ZEN_DELETE(device);
@@ -249,35 +246,18 @@ void RenderCoreTest::AllocateRendererInputs(int                      epoch,
 void RenderCoreEnvironmentTest::SetUp()
 {
     InitializeDevice(&viewport);
-    device->InitializeRendererServer();
+    server = MakeUnique<RendererServer>(*device);
 }
 
 void RenderCoreEnvironmentTest::TearDown()
 {
     viewport.ReleaseForTeardown();
+    server.Reset();
     RenderCoreTest::TearDown();
 }
 
-void EngineExecutorTest::SetUp()
-{
-    RHIExecutorTest::SetUp();
-    GDynamicRHI = executor;
-}
-
-void EngineExecutorTest::TearDown()
-{
-    RHIExecutorTest::TearDown();
-    GDynamicRHI = nullptr;
-}
 } // namespace zen::test::rc_unit
 
-namespace zen
-{
-DynamicRHI* CreateRHI(const RHIDeviceDesc&)
-{
-    return GDynamicRHI;
-}
-} // namespace zen
 namespace zen::asset
 {
 bool TextureLoader::LoadHDRCubemap(const std::string&, uint32_t&, HeapVector<Vec4>&, std::string&)
@@ -294,30 +274,14 @@ void TextureLoader::LoadTexture2DFromFile(const std::string& file, TextureInfo* 
 } // namespace zen::asset
 namespace zen::rc
 {
-RendererServer::RendererServer(RenderDevice* device, RHIViewport* viewport) :
-    m_pPresentationViewport(viewport), m_pRenderDevice(device)
-{}
-
-void RendererServer::Init(const RenderingSettings*)
-{
-    m_pSkyboxRenderer = ZEN_NEW() SkyboxRenderer(m_pRenderDevice);
-}
-
-void RendererServer::Destroy()
-{
-    if (m_pSkyboxRenderer != nullptr)
-    {
-        m_pSkyboxRenderer->Destroy();
-
-        ZEN_DELETE(m_pSkyboxRenderer);
-
-        m_pSkyboxRenderer = nullptr;
-    }
-}
-
 RenderScene::RenderScene(RenderDevice* device, const SceneData& data) :
-    m_pRenderDevice(device), m_pScene(data.pScene), m_pCamera(data.pCamera)
+    m_pRenderDevice(device),
+    m_textures(sceneInputs.textureOwner ? std::move(*sceneInputs.textureOwner)
+                                        : TextureManager(device, device->GetUploadQueue())),
+    m_pScene(data.pScene),
+    m_pCamera(data.pCamera)
 {
+    sceneInputs.textureOwner = nullptr;
     m_voxelBounds            = m_pScene->GetAABB();
 
     m_instanceTriangleRanges = sceneInputs.triangleRanges;
@@ -345,6 +309,11 @@ RenderScene::RenderScene(RenderDevice* device, const SceneData& data) :
     PrepareBuffers();
 
     LoadSceneTextures();
+}
+
+bool RenderScene::Update()
+{
+    return true;
 }
 
 void RenderScene::PrepareBuffers()

@@ -139,7 +139,7 @@ TEST_P(QueuedUploadTest, CompletedUploadTicketDoesNotDrainNewerFrameWhenSlotIsRe
 
     device->NextFrame();
 
-    EXPECT_EQ(ToIndex(GRenderFrameState.GetFrameSlot()), 0u);
+    EXPECT_EQ(ToIndex(device->GetFrameState().GetFrameSlot()), 0u);
 
     EXPECT_EQ(RDGSubmissionTestAccess::PendingFrameCount(*device), 1u);
 
@@ -158,7 +158,7 @@ TEST_P(QueuedUploadTest, CompletedUploadTicketDoesNotDrainNewerFrameWhenSlotIsRe
 
 TEST_P(QueuedUploadTest, LateUploadRejectionBlocksAlreadyQueuedConsumerAndRetainsOwners)
 {
-    StagingBufferManager     staging(64, 64);
+    StagingBufferManager     staging(*device, 64, 64);
     StagingUploadQueue       uploads(device, &staging);
     TestBuffer*              source   = Buffer();
     TestBuffer*              output   = Buffer();
@@ -241,7 +241,7 @@ TEST_P(AsyncUploadTest, DestroyDoesNotFlushPendingBufferOrTextureUploads)
 
 TEST_P(QueuedUploadTest, PartialUploadFailureKeepsStagingAndDestinationUntilTeardown)
 {
-    StagingBufferManager     staging(64, 64);
+    StagingBufferManager     staging(*device, 64, 64);
     StagingUploadQueue       uploads(device, &staging);
     TestBuffer*              buffer = Buffer();
     const uint64_t           id     = buffer->GetStableId();
@@ -272,7 +272,7 @@ TEST_P(QueuedUploadTest, PartialUploadFailureKeepsStagingAndDestinationUntilTear
 
 TEST_F(ThreadedRenderCoreTest, RejectedUploadWithoutTimelineRetainsPayloadForSynchronousRetry)
 {
-    StagingBufferManager     staging(64, 64);
+    StagingBufferManager     staging(*device, 64, 64);
     StagingUploadQueue       uploads(device, &staging);
     TestBuffer*              buffer = Buffer();
     SmallVector<uint8_t, 64> bytes(64);
@@ -297,9 +297,11 @@ TEST_F(ThreadedRenderCoreTest, RejectedUploadWithoutTimelineRetainsPayloadForSyn
     device->DestroyBuffer(buffer);
 }
 
-TEST_F(EngineExecutorTest, StagingBlockWaitsForEveryQueuedBatchAndUsesOnlyTheirOwnSerials)
+TEST_F(ThreadedRenderCoreTest, StagingBlockWaitsForEveryQueuedBatchAndUsesOnlyTheirOwnSerials)
 {
-    StagingBufferManager staging(32, 32);
+    RHICommandListExecutor* executor = &device->GetRHI();
+    const RHIFrameNumber    initial  = executor->GetRuntime().frameState.GetFrameNumber();
+    StagingBufferManager    staging(*device, 32, 32);
     StagingAllocation    first, second, reuse;
     ASSERT_EQ(staging.Allocate(16, 4, &first), StagingFlushAction::eNone);
     ASSERT_EQ(staging.Allocate(16, 4, &second), StagingFlushAction::eNone);
@@ -328,7 +330,7 @@ TEST_F(EngineExecutorTest, StagingBlockWaitsForEveryQueuedBatchAndUsesOnlyTheirO
         EXPECT_EQ(transferRetirement.requiredSerials.Get(queue), queue == RHICommandContextType::eTransfer ? 1u : 0u);
         EXPECT_EQ(computeRetirement.requiredSerials.Get(queue), queue == RHICommandContextType::eAsyncCompute ? 1u : 0u);
     }
-    EXPECT_EQ(ToValue(GDynamicRHI->GetRuntime().frameState.GetFrameNumber()), 0u);
+    EXPECT_EQ(executor->GetRuntime().frameState.GetFrameNumber(), initial);
 
     ASSERT_TRUE(executor->WaitForCompletion(RHICommandContextType::eAsyncCompute, 1));
     EXPECT_EQ(staging.Allocate(32, 4, &reuse), StagingFlushAction::eFlush);

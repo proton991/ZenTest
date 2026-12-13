@@ -1,5 +1,5 @@
 #include "Platform/NativeWindow.h"
-#include "Graphics/RenderCore/V2/RenderConfig.h"
+#include "Graphics/RenderCore/RenderConfig.h"
 #include "Platform/InputController.h"
 #include "Platform/WindowBackend.h"
 #include <gtest/gtest.h>

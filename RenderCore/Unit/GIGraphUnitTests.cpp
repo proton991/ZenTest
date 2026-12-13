@@ -1,5 +1,5 @@
 #include "RenderCoreUnitFixture.h"
-#include "Graphics/RenderCore/V2/Features/GI/GIFeatures.h"
+#include "ZenRender/Features/GI/GIFeatures.h"
 
 namespace
 {

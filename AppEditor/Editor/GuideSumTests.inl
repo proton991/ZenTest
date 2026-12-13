@@ -27,7 +27,7 @@ public:
         ASSERT_NE(m_samples, nullptr);
         ASSERT_NE(m_results, nullptr);
         ASSERT_NE(m_readback, nullptr);
-        rc::ShaderProgramManager::GetInstance().StoreProgram(
+        m_device.GetShaderProgramManager().StoreProgram(
             ZEN_NEW() rc::ComputeFileSP(&m_device, "GuideSumCheckSP", "VoxelGI/Calibration/guide_sum_check.comp.spv"));
         rc::RenderGraph graph(m_device.GetRDGContext(), "GuideSumCheck");
         ASSERT_TRUE(graph.Begin());
@@ -85,7 +85,7 @@ TEST_P(EditorRendering, GuideSumMatchesExactRationalOracleAcrossArrivalOrders)
     ASSERT_EQ(words.size(), 4u + cases * (11u + 4096u));
     const HeapVector<uint32_t> samples(words.data() + 4u + cases * 11u, cases * 4096u);
     EditorRenderingScope       scope(GetParam());
-    EditorRenderingValidation  validation;
+    EditorRenderingValidation  validation(*scope.device);
     GuideSumProbe              probe(*scope.device);
     HeapVector<uint32_t>       values;
     ASSERT_NO_FATAL_FAILURE(probe.Run(samples, cases, values));

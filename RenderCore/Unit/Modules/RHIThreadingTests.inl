@@ -8,6 +8,20 @@
 
 
 
+TEST(RenderDeviceLifetime, ExplicitShutdownDoesNotAffectAnotherDevice)
+{
+    DestructionLog          log;
+    UniquePtr<RenderDevice> retired = MakeUnique<RenderDevice>(
+        MakeUnique<RHICommandListExecutor>(ZEN_NEW() TestRHI(log), RHIExecutionMode::eInline, 2), false);
+    retired->Init();
+    retired->Destroy();
+
+    RenderDevice current(MakeUnique<RHICommandListExecutor>(ZEN_NEW() TestRHI(log), RHIExecutionMode::eInline, 2), false);
+    current.Init();
+    retired.Reset();
+    EXPECT_TRUE(current.GetRDGContext().IsValid());
+}
+
 TEST(RHIQueueCapabilitiesTest, RenderDeviceResolvesStartupPolicyBeforeInitialization)
 {
     struct Case
@@ -28,8 +42,7 @@ TEST(RHIQueueCapabilitiesTest, RenderDeviceResolvesStartupPolicyBeforeInitializa
             DestructionLog log;
             TestRHI*       backend               = ZEN_NEW() TestRHI(log);
             backend->submissionQueueCapabilities = test.capabilities;
-            GDynamicRHI                          = backend;
-            RenderDevice device(RHIAPIType::eVulkan, 2, cpuMode, test.mode);
+            RenderDevice device(MakeUnique<RHICommandListExecutor>(backend, cpuMode, 2), test.mode == AsyncComputeMode::eAuto);
             EXPECT_EQ(device.GetAsyncComputeStatus(), test.status);
             const std::array<uint32_t, RHICompletionSet::kQueueCount>& queueIds = device.GetQueueCapabilities().queueIds;
             EXPECT_TRUE(std::equal(queueIds.begin(), queueIds.end(), test.capabilities.queueIds.begin(),
@@ -69,7 +82,7 @@ TEST_F(ThreadedRenderCoreTest, WindowsFrameTicketWaitServicesSentMessages)
     rhi->beforeSubmission = std::bind_front(&RHIMessageWindow::Send, &window);
     const bool queued     = device->ExecuteRenderGraph(&viewport) == RenderFrameResult::eSubmitted;
     const bool completed  = device->PollFrameSubmissions(true);
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     rhi->beforeSubmission = {};
     EXPECT_TRUE(queued);
     EXPECT_TRUE(completed);
@@ -95,7 +108,7 @@ TEST_F(ThreadedRenderCoreTest, NextFrameCanBuildWhileRhiIsBlockedAndExtractionWa
     ASSERT_EQ(gate.entered.wait_for(std::chrono::seconds(2)), std::future_status::ready);
     EXPECT_FALSE(output);
     device->NextFrame();
-    EXPECT_EQ(ToValue(GRenderFrameState.GetFrameNumber()), 1u);
+    EXPECT_EQ(ToValue(device->GetFrameState().GetFrameNumber()), 1u);
     // Resetting the old graph must not invalidate its queued commands or extraction.
     ASSERT_TRUE(graph->Begin());
     EXPECT_FALSE(output);
@@ -188,15 +201,15 @@ TEST_F(ThreadedRenderCoreTest, FrameSlotReuseWaitsForItsGpuSerial)
     device->FlushRHIThread();
     EXPECT_EQ(device->GetRHIThreadMetrics().completedBatches, 5u);
     EXPECT_FALSE(rhi->submissionWaits.empty());
-    EXPECT_EQ(ToValue(GRenderFrameState.GetFrameNumber()), 5u);
-    EXPECT_EQ(ToValue(GDynamicRHI->GetRuntime().frameState.GetFrameNumber()), 5u);
+    EXPECT_EQ(ToValue(device->GetFrameState().GetFrameNumber()), 5u);
+    EXPECT_EQ(ToValue(device->GetRHI().GetRuntime().frameState.GetFrameNumber()), 5u);
     device->WaitForPreviousFrames();
 }
 
 TEST_F(ThreadedRenderCoreTest, DelayedCompletionUsesOriginatingRenderFrameWithDifferentRhiTimeline)
 {
-    GDynamicRHI->GetRuntime().thread.Invoke(&RHIFrameState::Init, &GDynamicRHI->GetRuntime().frameState, 2);
-    GDynamicRHI->GetRuntime().thread.Invoke(&RHIFrameState::Advance, &GDynamicRHI->GetRuntime().frameState);
+    device->GetRHI().GetRuntime().thread.Invoke(&RHIFrameState::Init, &device->GetRHI().GetRuntime().frameState, 2);
+    device->GetRHI().GetRuntime().thread.Invoke(&RHIFrameState::Advance, &device->GetRHI().GetRuntime().frameState);
     RenderGraph* graph = device->GetCurrentFrameRDG();
     ASSERT_TRUE(graph->Begin());
     RDGTexture texture = graph->GetResourceManager()->CreateTexture(LogicalTexture());
@@ -205,14 +218,14 @@ TEST_F(ThreadedRenderCoreTest, DelayedCompletionUsesOriginatingRenderFrameWithDi
     ArmGate();
     ASSERT_EQ(device->ExecuteRenderGraph(&viewport), RenderFrameResult::eSubmitted);
     ASSERT_EQ(gate.entered.wait_for(std::chrono::seconds(2)), std::future_status::ready);
-    EXPECT_EQ(ToValue(GRenderFrameState.GetFrameNumber()), 0u);
+    EXPECT_EQ(ToValue(device->GetFrameState().GetFrameNumber()), 0u);
     EXPECT_EQ(ToValue(gate.executionFrameState.GetFrameNumber()), 1u);
     EXPECT_EQ(ToIndex(gate.executionFrameState.GetFrameSlot()), 1u);
     device->NextFrame();
-    EXPECT_EQ(ToIndex(GRenderFrameState.GetFrameSlot()), 1u);
+    EXPECT_EQ(ToIndex(device->GetFrameState().GetFrameSlot()), 1u);
     gate.Open();
     device->FlushRHIThread();
-    const uint64_t firstSerial = GDynamicRHI->GetLastSubmittedSerial(RHICommandContextType::eGraphics);
+    const uint64_t firstSerial = device->GetRHI().GetLastSubmittedSerial(RHICommandContextType::eGraphics);
     ASSERT_GT(firstSerial, 0u);
     // Return to RenderCore slot 0 while the independent RHI timeline uses two slots.
     for (uint32_t i = 1; i < 3; ++i)
@@ -228,10 +241,10 @@ TEST_F(ThreadedRenderCoreTest, DelayedCompletionUsesOriginatingRenderFrameWithDi
     ASSERT_FALSE(rhi->submissionWaits.empty());
     EXPECT_EQ(rhi->submissionWaits[0].first, RHICommandContextType::eGraphics);
     EXPECT_EQ(rhi->submissionWaits[0].second, firstSerial);
-    EXPECT_EQ(ToValue(GRenderFrameState.GetFrameNumber()), 3u);
-    EXPECT_EQ(ToValue(GDynamicRHI->GetRuntime().frameState.GetFrameNumber()), 4u);
-    EXPECT_EQ(ToIndex(GRenderFrameState.GetFrameSlot()), 0u);
-    EXPECT_EQ(ToIndex(GDynamicRHI->GetRuntime().frameState.GetFrameSlot()), 0u);
+    EXPECT_EQ(ToValue(device->GetFrameState().GetFrameNumber()), 3u);
+    EXPECT_EQ(ToValue(device->GetRHI().GetRuntime().frameState.GetFrameNumber()), 4u);
+    EXPECT_EQ(ToIndex(device->GetFrameState().GetFrameSlot()), 0u);
+    EXPECT_EQ(ToIndex(device->GetRHI().GetRuntime().frameState.GetFrameSlot()), 0u);
 }
 
 TEST_F(ThreadedRenderCoreTest, PooledResourcesWaitForPendingCPUAndGPUWork)
@@ -281,7 +294,7 @@ TEST_F(ThreadedRenderCoreTest, PooledResourcesWaitForPendingCPUAndGPUWork)
                 EXPECT_NE(DescribeResource(resources, buffer).physicalStableId, bufferId);
                 EXPECT_NE(DescribeResource(resources, texture).physicalStableId, textureId);
                 ASSERT_TRUE(graph->Reset());
-                GDynamicRHI->WaitDeviceIdle();
+                device->GetRHI().WaitDeviceIdle();
                 device->FlushRHIThread();
                 EXPECT_TRUE(device->IsResourceRetired(retirement));
             }
@@ -297,7 +310,7 @@ TEST_F(ThreadedRenderCoreTest, PooledResourcesWaitForPendingCPUAndGPUWork)
 
 TEST_F(ThreadedRenderCoreTest, IdleCollectionRefreshesProgressAndRetiresBothKindsOfOwners)
 {
-    RHICommandListExecutor* executor = static_cast<RHICommandListExecutor*>(GDynamicRHI);
+    RHICommandListExecutor* executor = &device->GetRHI();
     RHITextureCreateInfo    info{};
     RHITexture*             batchOwned  = executor->CreateTexture(info);
     RHITexture*             deviceOwned = executor->CreateTexture(info);
@@ -311,20 +324,20 @@ TEST_F(ThreadedRenderCoreTest, IdleCollectionRefreshesProgressAndRetiresBothKind
     batchOwned->ReleaseReference();
     device->DeferReleaseResource(deviceOwned);
     device->CollectCompletedResources();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_EQ(executor->QueryLastCompletedSerial(RHICommandContextType::eGraphics), 0u);
     EXPECT_FALSE(destroyed.contains(batchId));
     EXPECT_FALSE(destroyed.contains(deviceId));
 
     // Complete after the last publication, without starting or submitting another frame.
-    GDynamicRHI->GetRuntime().thread.Invoke([this] { rhi->completed = rhi->submitted; });
+    device->GetRHI().GetRuntime().thread.Invoke([this] { rhi->completed = rhi->submitted; });
     device->CollectCompletedResources();
-    GDynamicRHI->GetRuntime().thread.Flush(); // Only fence the worker; do not refresh through executor Flush.
+    device->GetRHI().GetRuntime().thread.Flush(); // Only fence the worker; do not refresh through executor Flush.
     EXPECT_EQ(executor->QueryLastCompletedSerial(RHICommandContextType::eGraphics),
               result.requiredSerials.Get(RHICommandContextType::eGraphics));
     EXPECT_TRUE(destroyed.contains(batchId));
     device->CollectCompletedResources(); // Consume the published progress on RenderCore.
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_TRUE(destroyed.contains(deviceId));
     EXPECT_TRUE(rhi->submissionWaits.empty());
     EXPECT_EQ(rhi->deviceIdleWaits, 0u);
@@ -353,19 +366,19 @@ TEST_F(ThreadedRenderCoreTest, FinalRhiReleaseRemovesBufferAndTextureHistory)
     device->DestroyTexture(texture);
     device->DestroyBuffer(buffer);
     gate.Open();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     device->CollectCompletedResources();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_FALSE(destroyed.contains(textureId));
     EXPECT_FALSE(destroyed.contains(bufferId));
     EXPECT_TRUE(RDGSubmissionTestAccess::HasHistory(*device, textureId));
     EXPECT_TRUE(RDGSubmissionTestAccess::HasHistory(*device, bufferId));
 
-    GDynamicRHI->GetRuntime().thread.Invoke([this] { rhi->completed = rhi->submitted; });
+    device->GetRHI().GetRuntime().thread.Invoke([this] { rhi->completed = rhi->submitted; });
     device->CollectCompletedResources();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     device->CollectCompletedResources();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_TRUE(destroyed.contains(textureId));
     EXPECT_TRUE(destroyed.contains(bufferId));
     EXPECT_FALSE(RDGSubmissionTestAccess::HasHistory(*device, textureId));
@@ -455,19 +468,19 @@ TEST_F(RenderCoreTest, RetirementDuringRollbackCannotReappearFromPrivateState)
 
 TEST_F(ThreadedRenderCoreTest, ProgressQueryFailureBlocksRetirementWithoutAPendingFrame)
 {
-    RHICommandListExecutor* executor = static_cast<RHICommandListExecutor*>(GDynamicRHI);
+    RHICommandListExecutor* executor = &device->GetRHI();
     RHITextureCreateInfo    info{};
     RHITexture*             texture = executor->CreateTexture(info);
     const uint64_t          id      = texture->GetStableId();
     device->DeferReleaseResource(texture);
-    GDynamicRHI->GetRuntime().thread.Invoke([this] { rhi->failProgressQuery = true; });
+    device->GetRHI().GetRuntime().thread.Invoke([this] { rhi->failProgressQuery = true; });
     executor->PollGPUProgress();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_TRUE(device->AreSubmissionsBlocked());
     // Restore queries for cleanup; the terminal block must still retain native owners.
-    GDynamicRHI->GetRuntime().thread.Invoke([this] { rhi->failProgressQuery = false; });
+    device->GetRHI().GetRuntime().thread.Invoke([this] { rhi->failProgressQuery = false; });
     device->CollectCompletedResources();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_FALSE(destroyed.contains(id));
     viewport.ReleaseForTeardown();
     device->Destroy();
@@ -476,7 +489,7 @@ TEST_F(ThreadedRenderCoreTest, ProgressQueryFailureBlocksRetirementWithoutAPendi
 
 TEST_F(ThreadedRenderCoreTest, BackendFailureRetainsBatchAndDeferredOwnersUntilShutdown)
 {
-    RHICommandListExecutor* executor = static_cast<RHICommandListExecutor*>(GDynamicRHI);
+    RHICommandListExecutor* executor = &device->GetRHI();
     RHITextureCreateInfo    info{};
     RHITexture*             batchOwned = executor->CreateTexture(info);
     RHITexture*             deferred   = executor->CreateTexture(info);
@@ -487,17 +500,17 @@ TEST_F(ThreadedRenderCoreTest, BackendFailureRetainsBatchAndDeferredOwnersUntilS
     EXPECT_EQ(executor->SubmitFrame(*commands, nullptr).Wait().submission, RHISubmissionResult::eSuccess);
     batchOwned->ReleaseReference();
     device->DeferReleaseResource(deferred);
-    GDynamicRHI->GetRuntime().thread.Invoke([this] { rhi->submissionsBlocked = true; });
+    device->GetRHI().GetRuntime().thread.Invoke([this] { rhi->submissionsBlocked = true; });
     executor->PollGPUProgress();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_TRUE(device->AreSubmissionsBlocked());
     // Later successful queries must not clear a published terminal failure.
-    GDynamicRHI->GetRuntime().thread.Invoke([this] {
+    device->GetRHI().GetRuntime().thread.Invoke([this] {
         rhi->submissionsBlocked = false;
         rhi->completed          = rhi->submitted;
     });
     device->CollectCompletedResources();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_TRUE(device->AreSubmissionsBlocked());
     EXPECT_FALSE(destroyed.contains(batchId));
     EXPECT_FALSE(destroyed.contains(deferredId));
@@ -550,7 +563,7 @@ TEST_F(RenderCoreTest, MatchingPresentationStateAddsNoBarrier)
     device->Destroy();
 }
 
-TEST_F(EngineExecutorTest, PartialFailureKeepsResourcesUntilDeviceDrain)
+TEST_F(RHIExecutorTest, PartialFailureKeepsResourcesUntilDeviceDrain)
 {
     RHITextureCreateInfo info{};
     RHITexture*          texture = executor->CreateTexture(info);

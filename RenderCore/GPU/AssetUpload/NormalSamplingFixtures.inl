@@ -1,4 +1,4 @@
-// Frozen outputs from the installed processor; see Doc/ZenAssetProcessorNativeNormalVerification.md.
+// Frozen outputs from the installed processor; see Docs/ZenAssetProcessorNativeNormalVerification.md.
 // Current fingerprint: 6d13d0abb5d7624e8be26a763af7838e7021b38014db71ea6fa04e570c33ee2e.
 // Legacy negative control: c1401d534570a5b98a717aa703cfa8a7259fadeac6587a5fc610837a32c6eba8.
 struct NormalSamplingFixture

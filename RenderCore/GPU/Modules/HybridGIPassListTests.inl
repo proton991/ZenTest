@@ -98,8 +98,7 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
 {
     if (SupportsHybridRayTracingPipeline(device->GetGPUInfo()) && device->GetGPUInfo().rayQuery.IsUsable())
     {
-        EnsureEngineShadersBuilt();
-        EnsureRendererServer();
+        ASSERT_TRUE(SharedGPUDevicePool::EnsureRendererServer(device));
         RendererServer&          server = *device->GetRendererServer();
         ForwardBlendSceneFixture fixture(*device);
         ASSERT_TRUE(fixture.Init(1, false, 2, true));

@@ -12,6 +12,10 @@ TEST_F(RenderCoreTest, RayQueryRejectsUnavailableAndBudgetBeforeAllocating)
     const uint32_t allocations = rhi->bufferCreations;
     EXPECT_FALSE(queries.BuildRenderGraph(*device->GetCurrentFrameRDG(), scene, 1));
     EXPECT_STREQ(queries.GetReason(), "acceleration_structure_budget");
+    // Selecting compact shader variants must budget their matching streams on the same scene.
+    ConfigureShaderVariants(*device, true);
+    EXPECT_FALSE(queries.BuildRenderGraph(*device->GetCurrentFrameRDG(), scene, 1));
+    EXPECT_STREQ(queries.GetReason(), "hit_shading_stream_uncommitted_or_allocation_or_budget");
     EXPECT_EQ(rhi->bufferCreations, allocations);
     EXPECT_FALSE(queries.IsReady());
     EXPECT_EQ(queries.GetGeneration(), 0u);
@@ -110,7 +114,7 @@ TEST_F(RenderCoreTest, RayQueryCommandCopiesDescriptionsAndRetainsIndirectResour
         EXPECT_FALSE(destroyed.contains(inputId));
         EXPECT_FALSE(destroyed.contains(blasId));
         EXPECT_FALSE(destroyed.contains(tlasId));
-        GDynamicRHI->GetRuntime().thread.Invoke([&list] { list->Execute(); });
+        device->GetRHI().GetRuntime().thread.Invoke([&list] { list->Execute(); });
         ASSERT_EQ(rhi->graphics.accelerationStructureBuildCounts.size(), 2u);
         EXPECT_EQ(rhi->graphics.accelerationStructureBuildCounts[0], 3u);
         EXPECT_EQ(rhi->graphics.accelerationStructureBuildCounts[1], 1u);
@@ -248,7 +252,7 @@ TEST_P(PortableAccelerationStructureGraphTest, BuildQueryAndRefitTrackNativeStru
     instance            = {};
     ASSERT_TRUE(graph.End()) << graph.GetResult().message;
     ASSERT_TRUE(device->ExecuteRenderGraph(graph));
-    GDynamicRHI->GetRuntime().thread.Invoke([] {});
+    device->GetRHI().GetRuntime().thread.Invoke([] {});
     ASSERT_EQ(rhi->graphics.accelerationStructureBuildCounts.size(), 2u);
     EXPECT_EQ(rhi->graphics.accelerationStructureBuildCounts[0], 3u);
     EXPECT_EQ(rhi->graphics.accelerationStructureBuildCounts[1], 1u);
@@ -294,7 +298,7 @@ TEST_P(PortableAccelerationStructureGraphTest, BuildQueryAndRefitTrackNativeStru
     Query(refit, tlas.Get(), output.Get());
     ASSERT_TRUE(refit.End());
     ASSERT_TRUE(device->ExecuteRenderGraph(refit));
-    GDynamicRHI->GetRuntime().thread.Invoke([] {});
+    device->GetRHI().GetRuntime().thread.Invoke([] {});
     EXPECT_TRUE(refit.GetWarnings().empty());
     ASSERT_EQ(rhi->graphics.accelerationStructureBuildCounts.size(), 3u);
     EXPECT_EQ(rhi->graphics.accelerationStructureBuildCounts.back(), 3u);
@@ -374,7 +378,7 @@ TEST_P(PortableAccelerationStructureGraphTest, StructuresShareOneMemoryBarrierPe
     Query(graph, tlas.Get(), output.Get());
     ASSERT_TRUE(graph.End()) << graph.GetResult().message;
     ASSERT_TRUE(device->ExecuteRenderGraph(graph));
-    GDynamicRHI->GetRuntime().thread.Invoke([] {});
+    device->GetRHI().GetRuntime().thread.Invoke([] {});
     const RDGMetricsSnapshot& metrics = device->GetRDGMetrics().GetLastSnapshot();
     EXPECT_TRUE(metrics.validated);
     EXPECT_GE(metrics.totals.memoryTransitions, 1u);
@@ -475,7 +479,7 @@ TEST_P(SceneRayQueryCacheTest, DeclinedCandidatesReuseStorageAndRemainBudgeted)
     data.pScene = &source;
     RenderScene                       scene(device, data);
     SceneRayQuery                     queries(device);
-    const uint32_t                    slots = GRenderFrameState.GetNumFramesInFlight();
+    const uint32_t                    slots = device->GetFrameState().GetNumFramesInFlight();
     RHIAccelerationStructureBuildDesc empty;
     empty.type                     = RHIAccelerationStructureType::eTopLevel;
     const uint64_t instanceBytes   = rhi->GetAccelerationStructureBuildSizes(empty).instanceDataSize;

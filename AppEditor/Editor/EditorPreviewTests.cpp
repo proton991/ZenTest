@@ -1,9 +1,12 @@
+#include "ZenRender/Renderer/ShaderPrograms.h"
+#include "Graphics/RenderCore/RenderingSettings.h"
 #include "Editor/ImGui/EditorContext.h"
 #include "Editor/ImGui/EditorTheme.h"
 #include "Editor/ImGui/EditorWorkspace.h"
 #include "Panels/EditorPanels.h"
-#include "Graphics/RenderCore/V2/ShaderProgram.h"
-#include "Graphics/RenderCore/V2/RenderConfig.h"
+#include "ZenRender/Runtime/ShaderProgram.h"
+#include "ZenRender/Renderer/RendererServer.h"
+#include "Graphics/RenderCore/RenderConfig.h"
 #include "imgui_internal.h"
 #include "RenderGraphWindow.h"
 #include <gtest/gtest.h>
@@ -17,6 +20,11 @@ namespace zen::editor
 // its real Vulkan viewport, UI renderer and image readback.
 struct RenderGraphWindowTestAccess
 {
+    static FeatureGraphDocument& Edit(RenderGraphWindow& window)
+    {
+        window.m_editing = true;
+        return window.m_features.document;
+    }
     static void DeclineFrame(RenderGraphWindow& window)
     {
         window.CompleteFrame(rc::RenderFrameResult::eDeclined);
@@ -32,9 +40,7 @@ void InitializePreviewDevice(rc::RenderDevice& device)
 {
     device.Init(nullptr);
 
-    rc::ShaderProgramManager::GetInstance().BuildShaderPrograms(&device);
-
-    device.InitializeRendererServer();
+    EXPECT_TRUE(rc::BuildShaderPrograms(device, rc::RenderConfig::GetInstance().hybridHitStream));
 }
 
 class RenderGraphWindowCapture : public testing::TestWithParam<RHIExecutionMode>
@@ -52,8 +58,10 @@ TEST_P(RenderGraphWindowCapture, DeclinedFinalFrameRetriesAndRepeatedDeclinesTer
     platform::NativeWindow hostWindow({"Render graph host", false, 320, 200, 0, false});
     zen::rc::RenderConfig::GetInstance().rhiDevice.SetRayTracingDisabled(true);
     zen::rc::RenderConfig::GetInstance().rhiDevice.SetValidationEnabled(true);
-    rc::RenderDevice device(RHIAPIType::eVulkan, 2, GetParam());
+    UniquePtr<rc::RenderDevice> owner  = rc::CreateRenderDevice(2, GetParam());
+    rc::RenderDevice&           device = *owner;
     InitializePreviewDevice(device);
+    rc::RendererServer server(device, rc::LoadRendererSettings(platform::ConfigLoader::GetInstance()));
     {
         RenderGraphWindow window(device, 1);
         const bool        opened = window.Open();
@@ -61,6 +69,21 @@ TEST_P(RenderGraphWindowCapture, DeclinedFinalFrameRetriesAndRepeatedDeclinesTer
         if (opened)
         {
             window.Draw();
+            FeatureGraphDocument& draft = RenderGraphWindowTestAccess::Edit(window);
+            ASSERT_TRUE(draft.Select("Skybox"));
+            draft.Selected()->parameters = {{"visible", false}};
+            draft.RequestPreview();
+            ASSERT_TRUE(draft.previewRequested) << draft.diagnostic.message;
+            window.Update();
+            EXPECT_TRUE(draft.diagnostic.message.empty()) << draft.diagnostic.message;
+            window.Draw();
+            // The generic renderer can request this texture, but the editor
+            // needs the presentation service. The existing preview must survive.
+            draft.graph.results = {{"Workspace", "color"}};
+            draft.RequestPreview();
+            ASSERT_TRUE(draft.previewRequested) << draft.diagnostic.message;
+            window.Update();
+            EXPECT_FALSE(draft.diagnostic.message.empty());
             window.RequestFrameCapture(path.string());
             RenderGraphWindowTestAccess::DeclineFrame(window);
             EXPECT_TRUE(window.IsFrameCapturePending());
@@ -90,8 +113,7 @@ TEST_P(RenderGraphWindowCapture, DeclinedFinalFrameRetriesAndRepeatedDeclinesTer
     }
     std::filesystem::remove(path, error);
     EXPECT_FALSE(error);
-    rc::ShaderProgramManager::GetInstance().Destroy();
-    device.Destroy();
+
 }
 
 INSTANTIATE_TEST_SUITE_P(Vulkan,
@@ -123,17 +145,13 @@ void InitializePreviewUI()
     io.Fonts->SetTexID(1);
 }
 
-void DestroyPreviewTest(EditorController& editor, ui::ImGuiRenderer& renderer, rc::RenderDevice& device)
+void DestroyPreviewTest(EditorController& editor, ui::ImGuiRenderer& renderer)
 {
     renderer.Destroy();
 
     ImGui::DestroyContext();
 
     editor.Destroy();
-
-    rc::ShaderProgramManager::GetInstance().Destroy();
-
-    device.Destroy();
 }
 
 void DrawPreviewPanel(EditorPanel& panel, EditorContext& context, bool collapsed, ImVec2 extent = ImVec2(900, 700))
@@ -164,9 +182,11 @@ TEST_P(EditorPreview, SceneSwitchRetiresPreviewsWithoutRequestingAnotherThumbnai
 
     zen::rc::RenderConfig::GetInstance().rhiDevice.SetValidationEnabled(true);
 
-    rc::RenderDevice device(RHIAPIType::eVulkan, 2, std::get<0>(GetParam()));
+    UniquePtr<rc::RenderDevice> owner  = rc::CreateRenderDevice(2, std::get<0>(GetParam()));
+    rc::RenderDevice&           device = *owner;
 
     InitializePreviewDevice(device);
+    rc::RendererServer server(device, rc::LoadRendererSettings(platform::ConfigLoader::GetInstance()));
 
     EditorController editor(device);
 
@@ -225,7 +245,7 @@ TEST_P(EditorPreview, SceneSwitchRetiresPreviewsWithoutRequestingAnotherThumbnai
         EXPECT_EQ(preview->GetRefCount(), 1u);
     }
 
-    DestroyPreviewTest(editor, renderer, device);
+    DestroyPreviewTest(editor, renderer);
 }
 
 TEST_P(EditorPreview, SceneViewportStaysStableAcrossProfilingAndLightPresetChanges)
@@ -234,9 +254,11 @@ TEST_P(EditorPreview, SceneViewportStaysStableAcrossProfilingAndLightPresetChang
     EditorWindowChrome     chrome(window);
     zen::rc::RenderConfig::GetInstance().rhiDevice.SetRayTracingDisabled(true);
     zen::rc::RenderConfig::GetInstance().rhiDevice.SetValidationEnabled(true);
-    rc::RenderDevice device(RHIAPIType::eVulkan, 2, std::get<0>(GetParam()));
+    UniquePtr<rc::RenderDevice> owner  = rc::CreateRenderDevice(2, std::get<0>(GetParam()));
+    rc::RenderDevice&           device = *owner;
     InitializePreviewDevice(device);
-    EditorController editor(device);
+    rc::RendererServer server(device, rc::LoadRendererSettings(platform::ConfigLoader::GetInstance()));
+    EditorController   editor(device);
     ASSERT_TRUE(editor.Init());
     ASSERT_TRUE(editor.Load(std::string(ZEN_EDITOR_FIXTURES) + "inspection.gltf"));
     InitializePreviewUI();
@@ -283,7 +305,7 @@ TEST_P(EditorPreview, SceneViewportStaysStableAcrossProfilingAndLightPresetChang
         }
     }
     panel.Reset();
-    DestroyPreviewTest(editor, renderer, device);
+    DestroyPreviewTest(editor, renderer);
 }
 
 void DrawDockedPanels(const HeapVector<UniquePtr<EditorPanel>>& panels, EditorContext& context)
@@ -325,9 +347,11 @@ TEST_P(EditorPreview, SelectionSwitchesRightDockWithoutOverridingManualTabChange
 
     zen::rc::RenderConfig::GetInstance().rhiDevice.SetValidationEnabled(true);
 
-    rc::RenderDevice device(RHIAPIType::eVulkan, 2, std::get<0>(GetParam()));
+    UniquePtr<rc::RenderDevice> owner  = rc::CreateRenderDevice(2, std::get<0>(GetParam()));
+    rc::RenderDevice&           device = *owner;
 
     InitializePreviewDevice(device);
+    rc::RendererServer server(device, rc::LoadRendererSettings(platform::ConfigLoader::GetInstance()));
 
     EditorController editor(device);
 
@@ -473,7 +497,7 @@ TEST_P(EditorPreview, SelectionSwitchesRightDockWithoutOverridingManualTabChange
 
     panels.clear();
 
-    DestroyPreviewTest(editor, renderer, device);
+    DestroyPreviewTest(editor, renderer);
 }
 
 // The Output panel's scrolling child window.
@@ -504,9 +528,11 @@ TEST_P(EditorPreview, OutputRowsCoverMultiLineEntriesAndFollowNewEntries)
 
     zen::rc::RenderConfig::GetInstance().rhiDevice.SetValidationEnabled(true);
 
-    rc::RenderDevice device(RHIAPIType::eVulkan, 2, std::get<0>(GetParam()));
+    UniquePtr<rc::RenderDevice> owner  = rc::CreateRenderDevice(2, std::get<0>(GetParam()));
+    rc::RenderDevice&           device = *owner;
 
     InitializePreviewDevice(device);
+    rc::RendererServer server(device, rc::LoadRendererSettings(platform::ConfigLoader::GetInstance()));
 
     EditorController editor(device);
 
@@ -576,7 +602,7 @@ TEST_P(EditorPreview, OutputRowsCoverMultiLineEntriesAndFollowNewEntries)
 
     panel.Reset();
 
-    DestroyPreviewTest(editor, renderer, device);
+    DestroyPreviewTest(editor, renderer);
 }
 
 INSTANTIATE_TEST_SUITE_P(Panels,

@@ -168,25 +168,33 @@ Vec2 Project(const EditorCamera& camera, Vec3 world)
 }
 
 // Headless device setup leaves scene rendering uninitialized until explicitly requested.
-UniquePtr<rc::RenderDevice> CreateDevice(RHIExecutionMode             mode,
-                                         bool                         rayTracing      = false,
-                                         const rc::RenderingSettings* initialSettings = nullptr)
+struct EditorTestDevice
+{
+    UniquePtr<rc::RenderDevice>   device;
+    UniquePtr<rc::RendererServer> server;
+};
+
+EditorTestDevice CreateDevice(RHIExecutionMode             mode,
+                              bool                         rayTracing      = false,
+                              const rc::RenderingSettings* initialSettings = nullptr)
 {
     zen::rc::RenderConfig::GetInstance().rhiDevice.SetRayTracingDisabled(!rayTracing);
 
     zen::rc::RenderConfig::GetInstance().rhiDevice.SetValidationEnabled(true);
 
-    UniquePtr<rc::RenderDevice> device = MakeUnique<rc::RenderDevice>(RHIAPIType::eVulkan, 2, mode);
+    UniquePtr<rc::RenderDevice> device = rc::CreateRenderDevice(2, mode);
 
     device->Init(nullptr);
 
-    rc::ShaderProgramManager::GetInstance().BuildShaderPrograms(device.Get());
+    EXPECT_TRUE(rc::BuildShaderPrograms(*device, rc::RenderConfig::GetInstance().hybridHitStream));
 
     EXPECT_EQ(device->GetRendererServer(), nullptr);
 
-    device->InitializeRendererServer(initialSettings);
-
-    return device;
+    const rc::RendererSettings    settings = initialSettings != nullptr
+                                               ? static_cast<const rc::RendererSettings&>(*initialSettings)
+                                               : rc::LoadRendererSettings(platform::ConfigLoader::GetInstance());
+    UniquePtr<rc::RendererServer> server   = MakeUnique<rc::RendererServer>(*device, settings);
+    return {std::move(device), std::move(server)};
 }
 
 void DestroyDevice(rc::RenderDevice& device, EditorController& editor)
@@ -194,10 +202,6 @@ void DestroyDevice(rc::RenderDevice& device, EditorController& editor)
     device.WaitForPreviousFrames();
 
     editor.Destroy();
-
-    rc::ShaderProgramManager::GetInstance().Destroy();
-
-    device.Destroy();
 }
 
 void WaitForImport(EditorController& editor)
@@ -214,39 +218,38 @@ void WaitForImport(EditorController& editor)
     ASSERT_NE(editor.GetLoadState().stage, SceneLoadStage::Reading);
 }
 
-class EditorRenderingScope
+class EditorRenderingScope : public EditorTestDevice
 {
 public:
     explicit EditorRenderingScope(RHIExecutionMode mode, bool rayTracing = false) :
-        device(CreateDevice(mode, rayTracing)), editor(*device)
+        EditorTestDevice(CreateDevice(mode, rayTracing)), editor(*device)
     {}
     ~EditorRenderingScope()
     {
         DestroyDevice(*device, editor);
     }
 
-    UniquePtr<rc::RenderDevice> device;
-    EditorController            editor;
+    EditorController editor;
 };
 
 class EditorRenderingValidation
 {
 public:
-    EditorRenderingValidation()
+    explicit EditorRenderingValidation(rc::RenderDevice& device) : m_instance(GetVulkanDeviceHandles(device.GetRHI()).instance)
     {
         VkDebugUtilsMessengerCreateInfoEXT info{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
         info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
         info.messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
         info.pfnUserCallback = Validation;
-        EXPECT_EQ(vkCreateDebugUtilsMessengerEXT(GetVulkanDeviceHandles(*GDynamicRHI).instance, &info, nullptr, &m_messenger),
-                  VK_SUCCESS);
+        EXPECT_EQ(vkCreateDebugUtilsMessengerEXT(m_instance, &info, nullptr, &m_messenger), VK_SUCCESS);
     }
     ~EditorRenderingValidation()
     {
-        vkDestroyDebugUtilsMessengerEXT(GetVulkanDeviceHandles(*GDynamicRHI).instance, m_messenger, nullptr);
+        vkDestroyDebugUtilsMessengerEXT(m_instance, m_messenger, nullptr);
     }
 
 private:
+    VkInstance                            m_instance;
     static VKAPI_ATTR VkBool32 VKAPI_CALL Validation(VkDebugUtilsMessageSeverityFlagBitsEXT,
                                                      VkDebugUtilsMessageTypeFlagsEXT,
                                                      const VkDebugUtilsMessengerCallbackDataEXT* data,

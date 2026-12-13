@@ -431,7 +431,7 @@ void EnableDistanceFieldTestDevice(TestRHI* rhi, RenderDevice* device)
                                        {"DistanceFieldHierarchySP", "distance_field_hierarchy"}};
     for (const char* const(&program)[2] : programs)
     {
-        if (ShaderProgramManager::GetInstance().RequestShaderProgram(program[0]) == nullptr)
+        if (device->GetShaderProgramManager().RequestShaderProgram(program[0]) == nullptr)
         {
             RHIShaderCreateInfo shader;
             shader.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
@@ -440,7 +440,7 @@ void EnableDistanceFieldTestDevice(TestRHI* rhi, RenderDevice* device)
             CreateTestShaderProgram(device, program[0]);
         }
     }
-    if (ShaderProgramManager::GetInstance().RequestShaderProgram("intent") == nullptr)
+    if (device->GetShaderProgramManager().RequestShaderProgram("intent") == nullptr)
     {
         CreateTestShaderProgram(device, "intent");
     }

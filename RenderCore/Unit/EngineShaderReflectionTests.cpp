@@ -5,7 +5,7 @@
 #include "Platform/FileSystem.h"
 #include <gtest/gtest.h>
 #include "AssetLib/Types.h"
-#include "Graphics/Shared/VoxelGI.h"
+#include "ZenRender/Features/Shared/VoxelGI.h"
 #include "SceneGraph/Material.h"
 
 using namespace zen;
@@ -634,15 +634,9 @@ RHIShaderStage ShippedShaderStage(const std::filesystem::path& source)
     }
     return stage;
 }
-} // namespace
-
-// Per-stage rules over every compiled source. Cross-stage names are checked when the native
-// suite creates every registered program (VulkanPresentationReviewTests.cpp).
-TEST(ShaderReflectionTests, ShippedShaderLayoutsRespectGlobalHeapContract)
+// Walk the sources in each package so stale SPIR-V from deleted sources is ignored.
+void CheckShippedShaders(const std::filesystem::path& sources)
 {
-    // Walk the sources the build compiles, so SPIR-V left over from deleted sources is ignored.
-    // The build writes Data/Shaders/<path> to SPV_SHADER_PATH/<path>.spv.
-    const std::filesystem::path sources = std::filesystem::path(SPV_SHADER_PATH).parent_path().parent_path() / "Shaders";
     std::error_code             error;
     std::filesystem::recursive_directory_iterator entry(sources, error);
     ASSERT_FALSE(error) << sources.string() << ": " << error.message();
@@ -668,4 +662,13 @@ TEST(ShaderReflectionTests, ShippedShaderLayoutsRespectGlobalHeapContract)
     }
     EXPECT_FALSE(error) << error.message();
     EXPECT_GT(checked, 0u);
+}
+} // namespace
+
+// Per-stage rules over every compiled source. Cross-stage names are checked when the native
+// suite creates every registered program (VulkanPresentationReviewTests.cpp).
+TEST(ShaderReflectionTests, ShippedShaderLayoutsRespectGlobalHeapContract)
+{
+    CheckShippedShaders(ZEN_RENDER_SHADER_DIR);
+    CheckShippedShaders(ZEN_APP_SHADER_DIR);
 }

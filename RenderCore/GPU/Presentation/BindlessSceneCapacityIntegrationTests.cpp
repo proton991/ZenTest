@@ -1,9 +1,9 @@
-#include "Math/Math.h"
-#include "Graphics/RenderCore/V2/RenderDevice.h"
-#include "Graphics/RenderCore/V2/RenderScene.h"
-#include "Graphics/RenderCore/V2/ShaderProgram.h"
-#include "Graphics/RenderCore/V2/Renderer/RendererUtils.h"
-#include "Graphics/RenderCore/V2/RenderConfig.h"
+#include "ZenRender/Scene/Math.h"
+#include "ZenRender/Runtime/RenderDevice.h"
+#include "Graphics/RenderCore/RenderScene.h"
+#include "ZenRender/Renderer/ShaderPrograms.h"
+#include "ZenRender/Features/RendererUtils.h"
+#include "Graphics/RenderCore/RenderConfig.h"
 #include "SceneGraph/Scene.h"
 #include "SceneGraph/Texture.h"
 #include <gtest/gtest.h>
@@ -83,28 +83,22 @@ protected:
     {
         ASSERT_TRUE(zen::rc::RenderConfig::GetInstance().rhiDevice.SetBindlessHeapCapacities(capacities));
 
-        m_device = ZEN_NEW() RenderDevice(RHIAPIType::eVulkan, 2, RHIExecutionMode::eThreaded, AsyncComputeMode::eDisabled);
+        m_device = CreateRenderDevice(2, RHIExecutionMode::eThreaded, AsyncComputeMode::eDisabled);
 
         m_device->Init(nullptr);
 
-        ShaderProgramManager::GetInstance().BuildShaderPrograms(m_device);
+        ASSERT_TRUE(BuildShaderPrograms(*m_device, RenderConfig::GetInstance().hybridHitStream));
     }
 
     void DestroyDevice()
     {
-        if (m_device != nullptr)
+        if (m_device)
         {
             m_device->FlushRHIThread();
 
             m_device->WaitForIdle();
 
-            ShaderProgramManager::GetInstance().Destroy();
-
-            m_device->Destroy();
-
-            ZEN_DELETE(m_device);
-
-            m_device = nullptr;
+            m_device.Reset();
         }
     }
 
@@ -156,7 +150,7 @@ protected:
         encoder.Dispatch(1, 1, 1);
     }
 
-    RenderDevice*             m_device{nullptr};
+    UniquePtr<RenderDevice>   m_device;
     RHIBindlessHeapCapacities m_previous;
 };
 
@@ -176,7 +170,7 @@ TEST_F(BindlessSceneCapacityDeathTest, SceneLoadAbortsWhenTexturesExceedTheHeap)
 
             CreateDevice(RHIBindlessHeapCapacities{});
 
-            RenderScene rejected(m_device, source.data);
+            RenderScene rejected(m_device.Get(), source.data);
         },
         message);
 }
@@ -191,11 +185,11 @@ TEST_F(BindlessSceneCapacityIntegrationTest, ConfiguredHeapLoadsAndBindsTextures
 
     configured.Set(RHIBindlessHeapType::eTexture2D, textureCount);
 
-    CreateDevice(configured);
+    ASSERT_NO_FATAL_FAILURE(CreateDevice(configured));
 
     ASSERT_EQ(m_device->GetGPUInfo().bindlessHeapCapacities.Get(RHIBindlessHeapType::eTexture2D), textureCount);
 
-    RenderScene loaded(m_device, source.data);
+    RenderScene loaded(m_device.Get(), source.data);
 
     loaded.Init();
 

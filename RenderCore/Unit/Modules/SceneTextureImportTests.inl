@@ -19,7 +19,7 @@ TEST_F(RenderCoreTest, BlockSceneMipsUploadWholeBlocksWithoutBlitting)
                                     HeapVector<uint8_t>(blockBytes, 0x41), HeapVector<uint8_t>(blockBytes, 0x42)};
             }
             scene.AddComponent(std::move(source));
-            StagingBufferManager staging(4096, 4096);
+            StagingBufferManager staging(*device, 4096, 4096);
             StagingUploadQueue   uploads(device, &staging);
             StagingAllocation    probe;
             ASSERT_EQ(staging.Allocate(16, 16, &probe), StagingFlushAction::eNone);
@@ -114,7 +114,7 @@ TEST_F(RenderCoreTest, SpatialRegionsRequireReportedPrecisionBeforeNativeAllocat
     gpu.maxStorageBufferRange  = 4096;
     gpu.storageBufferAlignment = 256;
     EXPECT_NE(RenderScene::GetResourceError(gpu, scene, 3, 3).find("spatial region"), std::string::npos);
-    StagingBufferManager        staging(4096, 4096);
+    StagingBufferManager        staging(*device, 4096, 4096);
     StagingUploadQueue          uploads(device, &staging);
     TextureManager              textures(device, &uploads);
     const uint32_t              beforeTextures = rhi->textureCreations;
@@ -169,7 +169,7 @@ TEST_F(RenderCoreTest, SpatialPagesShareOneUploadAndCompatibleViewsWithIndepende
     sg::Scene scene;
     AddSpatialSceneTextures(scene);
     EXPECT_TRUE(RenderScene::GetResourceError(rhi->info, scene, 3, 3).empty());
-    StagingBufferManager staging(4096, 4096);
+    StagingBufferManager staging(*device, 4096, 4096);
     StagingUploadQueue   uploads(device, &staging);
     TextureManager       textures(device, &uploads);
     StagingAllocation    probe;
@@ -279,7 +279,7 @@ TEST_F(RenderCoreTest, SpatialInvalidPayloadsAndSamplersFailBeforeAllocation)
             texture->arrayLayer   = source.arrayLayer;
             texture->samplerIndex = source.samplerIndex;
         }
-        StagingBufferManager        staging(4096, 4096);
+        StagingBufferManager        staging(*device, 4096, 4096);
         StagingUploadQueue          uploads(device, &staging);
         TextureManager              textures(device, &uploads);
         HeapVector<RHITextureView*> views;
@@ -303,7 +303,7 @@ TEST_F(RenderCoreTest, SpatialViewFailureRetainsTheSharedPageForLaterAliases)
     rhi->info.subTexelPrecisionBits = 8;
     sg::Scene scene;
     AddSpatialSceneTextures(scene);
-    StagingBufferManager        staging(4096, 4096);
+    StagingBufferManager        staging(*device, 4096, 4096);
     StagingUploadQueue          uploads(device, &staging);
     TextureManager              textures(device, &uploads);
     HeapVector<RHITextureView*> views;
@@ -330,7 +330,7 @@ TEST_F(RenderCoreTest, ArrayPagesShareUploadsAndLayerViewsWithinEachIndependentL
     {
         sg::Scene scene;
         AddArraySceneTextures(scene, format);
-        StagingBufferManager staging(4096, 4096);
+        StagingBufferManager staging(*device, 4096, 4096);
         StagingUploadQueue   uploads(device, &staging);
         StagingAllocation    probe;
         ASSERT_EQ(staging.Allocate(16, 16, &probe), StagingFlushAction::eNone);
@@ -390,7 +390,7 @@ TEST_F(RenderCoreTest, ArrayPageViewFailureNeverPublishesOrCachesAFailedView)
     {
         sg::Scene scene;
         AddArraySceneTextures(scene, DataFormat::eR8G8B8A8UNORM);
-        StagingBufferManager        staging(4096, 4096);
+        StagingBufferManager        staging(*device, 4096, 4096);
         StagingUploadQueue          uploads(device, &staging);
         TextureManager              textures(device, &uploads);
         HeapVector<RHITextureView*> views;
@@ -418,7 +418,7 @@ TEST_F(RenderCoreTest, ArrayPageMutableOverridesAndInvalidViewsDoNotShareThePage
     const HeapVector<sg::Texture*> sources = scene.GetComponents<sg::Texture>();
     sources[1]->arrayLayer                 = 2;
     sources[2]->bytesData.resize(5 * 7 * 4, 70);
-    StagingBufferManager        staging(4096, 4096);
+    StagingBufferManager        staging(*device, 4096, 4096);
     StagingUploadQueue          uploads(device, &staging);
     TextureManager              textures(device, &uploads);
     HeapVector<RHITextureView*> views;
@@ -441,7 +441,7 @@ TEST_F(RenderCoreTest, FailedArrayAllocationOrStagingDoesNotEnterTheSharedPageCa
     {
         sg::Scene source;
         AddArraySceneTextures(source, DataFormat::eR8G8B8A8UNORM);
-        StagingBufferManager staging(4096, 4096);
+        StagingBufferManager staging(*device, 4096, 4096);
         StagingUploadQueue   uploads(device, &staging);
         TextureManager       textures(device, &uploads);
         const uint32_t       before = rhi->textureCreations;
@@ -471,9 +471,11 @@ TEST_F(RenderCoreTest, FailedArrayAllocationOrStagingDoesNotEnterTheSharedPageCa
 
 TEST_F(RenderCoreTest, SceneRetiresArrayPageOnceAfterItsGraphAndGPUUsesComplete)
 {
-    sg::Scene source;
+    TextureManager sceneTextures(device, device->GetUploadQueue());
+    sg::Scene      source;
     AddArraySceneTextures(source, DataFormat::eR8G8B8A8UNORM);
-    device->LoadSceneTextures(&source, sceneInputs.textures);
+    sceneInputs.textureOwner = &sceneTextures;
+    sceneTextures.LoadSceneTextures(&source, sceneInputs.textures);
     ASSERT_EQ(sceneInputs.textures.size(), 3u);
     ASSERT_NE(sceneInputs.textures[0], nullptr);
     RHITexture*    image = sceneInputs.textures[0]->GetTexture();
@@ -528,7 +530,7 @@ TEST_F(RenderCoreTest, BC7SceneRejectsMalformedOrUnsupportedUploadsBeforePublica
             rhi->copyCapabilities[DataFormat::eBC7UNORMBlock] = {};
         }
         scene.AddComponent(std::move(source));
-        StagingBufferManager        staging(4096, 4096);
+        StagingBufferManager        staging(*device, 4096, 4096);
         StagingUploadQueue          uploads(device, &staging);
         TextureManager              textures(device, &uploads);
         HeapVector<RHITextureView*> outputs;
@@ -648,7 +650,7 @@ TEST_F(RenderCoreTest, AuthoredSceneMipChainsUploadEveryLevelWithoutBlitting)
         scene.AddComponent(std::move(texture));
     }
 
-    StagingBufferManager staging(4096, 4096);
+    StagingBufferManager staging(*device, 4096, 4096);
 
     StagingUploadQueue uploads(device, &staging);
 
@@ -744,9 +746,7 @@ TEST_F(RenderCoreEnvironmentTest, AuthoredEnvironmentKeepsRoughnessMipsAndOnlyGe
 
     SkyboxRenderer* skybox = device->GetRendererServer()->RequestSkyboxRenderer();
 
-    skybox->Init();
-
-    viewport.color = Texture();
+    viewport.color         = Texture();
 
     rc::TextureFormat depth{};
 
@@ -784,7 +784,7 @@ TEST_F(RenderCoreEnvironmentTest, AuthoredEnvironmentKeepsRoughnessMipsAndOnlyGe
 
     source.GetAssetData().imageBasedLights.push_back(std::move(light));
 
-    StagingBufferManager staging(1024 * 1024, 1024 * 1024);
+    StagingBufferManager staging(*device, 1024 * 1024, 1024 * 1024);
 
     StagingUploadQueue uploads(device, &staging);
 

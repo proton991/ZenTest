@@ -25,34 +25,36 @@ TEST(SpatialTextureSampling, RejectsAmbiguousMalformedAndNonfiniteObservations)
 
 TEST_F(RenderCoreTest, SpatialQualificationRejectsUnsupportedPrecisionBeforeAllocation)
 {
+    TextureManager sceneTextures(device, device->GetUploadQueue());
     const uint32_t before = rhi->textureCreations;
     for (uint32_t precision : {0u, 24u})
     {
         rhi->info.subTexelPrecisionBits = precision;
-        EXPECT_FALSE(device->QualifySpatialTextureSampling());
-        EXPECT_EQ(device->GetTextureSamplingParameters().y, 0);
+        EXPECT_FALSE(sceneTextures.QualifySpatialTextureSampling());
+        EXPECT_EQ(sceneTextures.GetTextureSamplingParameters().y, 0);
         EXPECT_EQ(rhi->textureCreations, before);
-        EXPECT_EQ(ShaderProgramManager::GetInstance().RequestShaderProgram("SpatialSamplingQualificationSP"), nullptr);
+        EXPECT_EQ(device->GetShaderProgramManager().RequestShaderProgram("SpatialSamplingQualificationSP"), nullptr);
     }
 }
 
 TEST_F(RenderCoreTest, SpatialQualificationDoesNotCacheShaderOrResourceFailure)
 {
+    TextureManager sceneTextures(device, device->GetUploadQueue());
     rhi->info.subTexelPrecisionBits = 8;
     rhi->failShaderCreation         = true;
-    EXPECT_FALSE(device->QualifySpatialTextureSampling());
-    EXPECT_EQ(ShaderProgramManager::GetInstance().RequestShaderProgram("SpatialSamplingQualificationSP"), nullptr);
-    EXPECT_EQ(device->GetTextureSamplingParameters().y, 0);
+    EXPECT_FALSE(sceneTextures.QualifySpatialTextureSampling());
+    EXPECT_EQ(device->GetShaderProgramManager().RequestShaderProgram("SpatialSamplingQualificationSP"), nullptr);
+    EXPECT_EQ(sceneTextures.GetTextureSamplingParameters().y, 0);
     const uint32_t before      = rhi->textureCreations;
     rhi->failShaderCreation    = false;
     rhi->failTextureCreationAt = before + 1;
-    EXPECT_FALSE(device->QualifySpatialTextureSampling());
-    EXPECT_NE(ShaderProgramManager::GetInstance().RequestShaderProgram("SpatialSamplingQualificationSP"), nullptr);
-    EXPECT_EQ(device->GetTextureSamplingParameters().y, 0);
+    EXPECT_FALSE(sceneTextures.QualifySpatialTextureSampling());
+    EXPECT_NE(device->GetShaderProgramManager().RequestShaderProgram("SpatialSamplingQualificationSP"), nullptr);
+    EXPECT_EQ(sceneTextures.GetTextureSamplingParameters().y, 0);
     EXPECT_EQ(rhi->textureCreations, before + 1);
     // A failed allocation must allow another qualification attempt.
     rhi->failTextureCreationAt = before + 2;
-    EXPECT_FALSE(device->QualifySpatialTextureSampling());
+    EXPECT_FALSE(sceneTextures.QualifySpatialTextureSampling());
     EXPECT_EQ(rhi->textureCreations, before + 2);
-    EXPECT_EQ(device->GetTextureSamplingParameters().y, 0);
+    EXPECT_EQ(sceneTextures.GetTextureSamplingParameters().y, 0);
 }

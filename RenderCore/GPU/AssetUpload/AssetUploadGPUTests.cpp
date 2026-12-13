@@ -1,7 +1,8 @@
-#include "Graphics/RenderCore/V2/RenderDevice.h"
-#include "Graphics/RenderCore/V2/ShaderProgram.h"
-#include "Graphics/RenderCore/V2/Renderer/RendererUtils.h"
-#include "Graphics/RenderCore/V2/RenderConfig.h"
+#include "ZenRender/Runtime/RenderDevice.h"
+#include "ZenRender/Runtime/ShaderProgram.h"
+#include "ZenRender/Features/RendererUtils.h"
+#include "Graphics/RenderCore/RenderConfig.h"
+#include "Graphics/RenderCore/TextureManager.h"
 #include <volk.h>
 #include "ZenRHI/Vulkan/VulkanInterop.h"
 #include "SceneGraph/Scene.h"
@@ -180,21 +181,22 @@ protected:
     void SetUp() override
     {
         zen::rc::RenderConfig::GetInstance().rhiDevice.SetRayTracingDisabled(true);
-        device = ZEN_NEW() RenderDevice(RHIAPIType::eVulkan, 2, GetParam(), AsyncComputeMode::eDisabled);
-        device->Init(nullptr);
-        vkGetPhysicalDeviceProperties(GetVulkanDeviceHandles(*GDynamicRHI).physicalDevice, &properties);
+        device = CreateRenderDevice(2, GetParam(), AsyncComputeMode::eDisabled);
+        device->Init();
+        textures = MakeUnique<TextureManager>(device.Get(), device->GetUploadQueue());
+        vkGetPhysicalDeviceProperties(GetVulkanDeviceHandles(device->GetRHI()).physicalDevice, &properties);
         VkDebugUtilsMessengerCreateInfoEXT info{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
         info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
         info.messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
         info.pfnUserCallback = Validation;
-        ASSERT_EQ(vkCreateDebugUtilsMessengerEXT(GetVulkanDeviceHandles(*GDynamicRHI).instance, &info, nullptr, &messenger),
+        ASSERT_EQ(vkCreateDebugUtilsMessengerEXT(GetVulkanDeviceHandles(device->GetRHI()).instance, &info, nullptr, &messenger),
                   VK_SUCCESS);
         const std::string shader =
             std::filesystem::relative(std::filesystem::path(RDG_REFLECTION_TEST_PATH) / "scene_array_views.comp.spv",
                                       SPV_SHADER_PATH)
                 .generic_string();
-        ShaderProgram* program = ZEN_NEW() ComputeFileSP(device, "ArrayLayerSamplingSP", shader);
-        ShaderProgramManager::GetInstance().StoreProgram(program);
+        ShaderProgram* program = ZEN_NEW() ComputeFileSP(device.Get(), "ArrayLayerSamplingSP", shader);
+        device->GetShaderProgramManager().StoreProgram(program);
         ASSERT_NE(program->GetShader(), nullptr);
     }
 
@@ -204,16 +206,16 @@ protected:
         device->WaitForIdle();
         for (RHITexture* image : images)
         {
-            device->ReleaseSceneTexture(image);
+            textures->ReleaseSceneTexture(image);
         }
         for (RHIBuffer* buffer : buffers)
         {
             device->DestroyBuffer(buffer);
         }
-        ShaderProgramManager::GetInstance().Destroy();
-        vkDestroyDebugUtilsMessengerEXT(GetVulkanDeviceHandles(*GDynamicRHI).instance, messenger, nullptr);
-        device->Destroy();
-        ZEN_DELETE(device);
+        textures->Destroy();
+        textures.Reset();
+        vkDestroyDebugUtilsMessengerEXT(GetVulkanDeviceHandles(device->GetRHI()).instance, messenger, nullptr);
+        device.Reset();
         zen::rc::RenderConfig::GetInstance().rhiDevice.SetRayTracingDisabled(false);
     }
 
@@ -248,7 +250,7 @@ protected:
         sg::Scene source;
         BuildArrayAndReferenceTextures(source, format);
         HeapVector<RHITextureView*> views;
-        device->LoadSceneTextures(&source, views);
+        textures->LoadSceneTextures(&source, views);
         ASSERT_EQ(views.size(), 9u);
         for (RHITextureView* view : views)
         {
@@ -308,7 +310,8 @@ protected:
         graph.Reset();
     }
 
-    RenderDevice*              device{nullptr};
+    UniquePtr<RenderDevice>    device;
+    UniquePtr<TextureManager>  textures;
     VkPhysicalDeviceProperties properties{};
     VkDebugUtilsMessengerEXT   messenger{VK_NULL_HANDLE};
     HeapVector<RHITexture*>    images;
@@ -347,16 +350,16 @@ TEST_P(ArraySceneTextureIntegrationTest, SpatialMaterialBindingsMatchStandaloneA
     RecordProperty("subtexel_precision_bits", device->GetGPUInfo().subTexelPrecisionBits);
     ASSERT_TRUE(device->PrepareForSceneReplacement());
     const std::chrono::steady_clock::time_point qualificationBegin = std::chrono::steady_clock::now();
-    ASSERT_TRUE(device->QualifySpatialTextureSampling());
+    ASSERT_TRUE(textures->QualifySpatialTextureSampling());
     const double qualificationMs =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - qualificationBegin).count();
     RecordProperty("qualification_ms", std::to_string(qualificationMs));
     RecordProperty("device_name", device->GetGPUInfo().deviceName.data());
-    RecordProperty("rounding_rule", static_cast<int>(device->GetTextureSamplingParameters().y));
+    RecordProperty("rounding_rule", static_cast<int>(textures->GetTextureSamplingParameters().y));
     const RHICompletionSet qualifiedSerials = device->GetSubmittedSerials();
-    const Vec4             qualified        = device->GetTextureSamplingParameters();
-    ASSERT_TRUE(device->QualifySpatialTextureSampling());
-    EXPECT_EQ(device->GetTextureSamplingParameters(), qualified);
+    const Vec4             qualified        = textures->GetTextureSamplingParameters();
+    ASSERT_TRUE(textures->QualifySpatialTextureSampling());
+    EXPECT_EQ(textures->GetTextureSamplingParameters(), qualified);
     EXPECT_EQ(device->GetSubmittedSerials().Get(RHICommandContextType::eGraphics),
               qualifiedSerials.Get(RHICommandContextType::eGraphics));
     EXPECT_EQ(device->GetSubmittedSerials().Get(RHICommandContextType::eTransfer),
@@ -364,7 +367,7 @@ TEST_P(ArraySceneTextureIntegrationTest, SpatialMaterialBindingsMatchStandaloneA
     sg::Scene source;
     BuildSpatialAndReferenceTextures(source);
     HeapVector<RHITextureView*> views;
-    device->LoadSceneTextures(&source, views);
+    textures->LoadSceneTextures(&source, views);
     ASSERT_EQ(views.size(), 9u);
     for (RHITextureView* view : views)
     {
@@ -394,15 +397,15 @@ TEST_P(ArraySceneTextureIntegrationTest, SpatialMaterialBindingsMatchStandaloneA
         material.features.clearcoatNormalTexture.texCoord  = 1;
         material.features.clearcoatNormalTexture.transform = material.textureTransforms[0];
         material.SetData();
-        material.data.textureSampling = device->GetTextureSamplingParameters();
+        material.data.textureSampling = textures->GetTextureSamplingParameters();
         materialData.push_back(material.data);
     }
     const std::string shader =
         std::filesystem::relative(std::filesystem::path(RDG_REFLECTION_TEST_PATH) / "scene_spatial_views.comp.spv",
                                   SPV_SHADER_PATH)
             .generic_string();
-    ShaderProgram* program = ZEN_NEW() ComputeFileSP(device, "SpatialMaterialSamplingSP", shader);
-    ShaderProgramManager::GetInstance().StoreProgram(program);
+    ShaderProgram* program = ZEN_NEW() ComputeFileSP(device.Get(), "SpatialMaterialSamplingSP", shader);
+    device->GetShaderProgramManager().StoreProgram(program);
     ASSERT_NE(program->GetShader(), nullptr);
     constexpr uint32_t perBinding = 129 * 129 * 3;
     constexpr uint32_t total      = perBinding * 9;
@@ -479,14 +482,14 @@ TEST_P(ArraySceneTextureIntegrationTest, SpatialQualificationFailureAllowsNative
     {
         test::ScopedVulkanCall<PFN_vkCreateComputePipelines> failure(vkCreateComputePipelines,
                                                                      SpatialQualificationPipelineFailure::Create);
-        EXPECT_FALSE(device->QualifySpatialTextureSampling());
-        EXPECT_EQ(device->GetTextureSamplingParameters().y, 0);
+        EXPECT_FALSE(textures->QualifySpatialTextureSampling());
+        EXPECT_EQ(textures->GetTextureSamplingParameters().y, 0);
         EXPECT_EQ(SpatialQualificationPipelineFailure::calls, 1u);
     }
     EXPECT_FALSE(device->AreSubmissionsBlocked());
-    ASSERT_TRUE(device->QualifySpatialTextureSampling());
-    EXPECT_NE(device->GetTextureSamplingParameters().y, 0);
-    RecordProperty("rounding_rule", static_cast<int>(device->GetTextureSamplingParameters().y));
+    ASSERT_TRUE(textures->QualifySpatialTextureSampling());
+    EXPECT_NE(textures->GetTextureSamplingParameters().y, 0);
+    RecordProperty("rounding_rule", static_cast<int>(textures->GetTextureSamplingParameters().y));
     RecordProperty("device_name", device->GetGPUInfo().deviceName.data());
 }
 

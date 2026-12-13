@@ -1,8 +1,10 @@
-#include "Math/Math.h"
+#include "ZenRender/Scene/Math.h"
 #include "Editor/Model/EditorActions.h"
 #include "Editor/Model/EditorLog.h"
 #include "Editor/Model/EditorPreferences.h"
 #include "Editor/Model/EditorSelection.h"
+#include "Editor/Model/FeatureGraphDocument.h"
+#include "Editor/Model/EditorText.h"
 #include "Editor/Model/ViewAxes.h"
 #include "AssetTools/SceneTools.h"
 #include "AssetLib/SceneAssetIO.h"
@@ -70,6 +72,66 @@ std::filesystem::path MakeSettingsDirectory(const char* name)
     std::filesystem::create_directories(directory, error);
 
     return directory;
+}
+
+TEST(EditorModel, NestedFeatureDraftPreservesWiresAndPreviewAcrossExternalEdits)
+{
+    const std::filesystem::path directory = MakeSettingsDirectory("FeatureGraph");
+    const std::filesystem::path file      = directory / "Scene.zenpipeline";
+    FeatureGraphDocument        draft;
+    ASSERT_TRUE(draft.New());
+    draft.file = PathToUtf8(file);
+    ASSERT_TRUE(draft.Select("Skybox"));
+    draft.WrapSelected();
+    draft.Selected()->parameters   = {{"visible", false}};
+    draft.Layout().nodes["Skybox"] = {100, 240, "Backdrop", "Optional sky", "Environment"};
+    ASSERT_TRUE(draft.Select("Skybox/Skybox"));
+    draft.Connect({{}, "view"}, "Skybox", "color");
+    draft.RequestPreview();
+    EXPECT_FALSE(draft.previewRequested);
+    EXPECT_EQ(draft.diagnostic.instance, NameID("Skybox/Skybox"));
+    EXPECT_EQ(draft.diagnostic.port, NameID("color"));
+    draft.Connect({{}, "color"}, "Skybox", "color");
+    ASSERT_TRUE(draft.Save()) << draft.status;
+
+    FeatureGraphDocument reopened;
+    ASSERT_TRUE(reopened.New());
+    reopened.file = draft.file;
+    ASSERT_TRUE(reopened.Load()) << reopened.status;
+    ASSERT_TRUE(reopened.Select("Skybox"));
+    ASSERT_TRUE(reopened.Layout().nodes.contains("Skybox"));
+    EXPECT_EQ(reopened.Layout().nodes.at("Skybox").label, "Backdrop");
+    ASSERT_TRUE(reopened.Select("Skybox/Skybox"));
+    reopened.RequestPreview();
+    ASSERT_TRUE(reopened.previewRequested) << reopened.diagnostic.message;
+    reopened.PreviewResult(true, {});
+    reopened.watch                              = true;
+    const std::filesystem::file_time_type stamp = std::filesystem::last_write_time(file) + std::chrono::seconds(1);
+    // An external write can finish without advancing its timestamp again.
+    std::ofstream(file, std::ios::binary).close();
+    std::filesystem::last_write_time(file, stamp);
+    ASSERT_TRUE(reopened.PollReload());
+    EXPECT_FALSE(reopened.previewRequested);
+    std::ofstream(file, std::ios::binary) << "partial asset";
+    std::filesystem::last_write_time(file, stamp);
+    ASSERT_TRUE(reopened.PollReload());
+    EXPECT_FALSE(reopened.PollReload());
+    EXPECT_FALSE(reopened.previewRequested);
+    EXPECT_TRUE(reopened.Select("Skybox/Skybox"));
+    ASSERT_TRUE(draft.Select("Skybox"));
+    draft.Selected()->disabled = true;
+    ASSERT_TRUE(draft.Save());
+    std::filesystem::last_write_time(file, stamp);
+    ASSERT_TRUE(reopened.PollReload());
+    ASSERT_TRUE(reopened.previewRequested) << reopened.diagnostic.message;
+    ASSERT_TRUE(reopened.Select("Skybox"));
+    EXPECT_TRUE(reopened.Selected()->disabled);
+    EXPECT_FALSE(reopened.PollReload());
+    reopened.RemoveSelected();
+    std::filesystem::last_write_time(file, stamp + std::chrono::seconds(1));
+    ASSERT_TRUE(reopened.PollReload());
+    EXPECT_FALSE(reopened.watch);
+    EXPECT_FALSE(reopened.Select("Skybox"));
 }
 
 TEST(EditorModel, DuplicateNamesRemainDistinctAndFilteredHierarchyKeepsAncestors)

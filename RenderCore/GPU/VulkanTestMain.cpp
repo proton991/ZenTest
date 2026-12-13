@@ -1,4 +1,4 @@
-#include "Graphics/RenderCore/V2/RenderConfig.h"
+#include "Graphics/RenderCore/RenderConfig.h"
 #include <gtest/gtest.h>
 
 int main(int argc, char** argv)

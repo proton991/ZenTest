@@ -1,6 +1,6 @@
 TEST_P(RasterComputeGPUTest, CompactGBufferPreservesNormalsPositionsAndPlanarDerivatives)
 {
-    ShaderProgramManager::GetInstance().StoreProgram(
+    device->GetShaderProgramManager().StoreProgram(
         ZEN_NEW() ComputeFileSP(device, "GBufferCheckSP", "VoxelGI/Calibration/gbuffer_check.comp.spv"));
 
     struct Sample

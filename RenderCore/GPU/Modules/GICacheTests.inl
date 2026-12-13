@@ -7,9 +7,9 @@ TEST_P(RayQueryIntegrationTest, WorldCacheDirectionalSamplesInheritResolveAndExp
             SCOPED_TRACE(bits);
             const NameID resolveName(fmt::format("WorldResolveCheck{}SP", bits));
             const NameID checkName(fmt::format("WorldCheck{}SP", bits));
-            ShaderProgramManager::GetInstance().StoreProgram(ZEN_NEW() ComputeFileSP(
+            device->GetShaderProgramManager().StoreProgram(ZEN_NEW() ComputeFileSP(
                 device, resolveName, fmt::format("VoxelGI/world_cache_resolve{}.comp.spv", bits).c_str()));
-            ShaderProgramManager::GetInstance().StoreProgram(ZEN_NEW() ComputeFileSP(
+            device->GetShaderProgramManager().StoreProgram(ZEN_NEW() ComputeFileSP(
                 device, checkName, fmt::format("VoxelGI/Calibration/world_cache_check{}.comp.spv", bits).c_str()));
             RHIFlags<RHIBufferUsageFlagBits> storage;
             storage.SetFlags(RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer);
@@ -98,8 +98,7 @@ TEST_P(RayQueryIntegrationTest, NativeProbesRecoverLightingWithoutCPURevisionHin
 {
     if (SupportsHybridRayTracingPipeline(device->GetGPUInfo()))
     {
-        EnsureEngineShadersBuilt();
-        EnsureRendererServer();
+        ASSERT_TRUE(SharedGPUDevicePool::EnsureRendererServer(device));
         RendererServer&          server = *device->GetRendererServer();
         ForwardBlendSceneFixture fixture(*device);
         ASSERT_TRUE(fixture.Init(1, false, 2, true));
@@ -367,8 +366,7 @@ TEST_P(RayQueryIntegrationTest, NativeProbesRecoverLightingWithoutCPURevisionHin
 
 TEST_P(RayQueryIntegrationTest, NativeComputeKeepsDynamicReceiversLitDuringFieldRebuilds)
 {
-    EnsureEngineShadersBuilt();
-    EnsureRendererServer();
+    ASSERT_TRUE(SharedGPUDevicePool::EnsureRendererServer(device));
     RendererServer&          server = *device->GetRendererServer();
     ForwardBlendSceneFixture fixture(*device);
     ASSERT_TRUE(fixture.Init(1, false, 2, true));

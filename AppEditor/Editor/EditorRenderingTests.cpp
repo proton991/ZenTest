@@ -1,17 +1,19 @@
-#include "Math/Math.h"
+#include "ZenRender/Scene/Math.h"
 #include "Editor/Services/EditorController.h"
 #include "ZenRender/RDG/RDGDebugSnapshot.h"
 #include "Editor/Model/EditorText.h"
+#include "Editor/Model/FeatureGraphDocument.h"
 #include "SyntheticEnvironment.h"
-#include "Graphics/RenderCore/V2/Renderer/DeferredLightingRenderer.h"
-#include "Graphics/RenderCore/V2/Renderer/HybridGIRenderer.h"
-#include "Graphics/RenderCore/V2/Renderer/RenderOverlay.h"
-#include "Graphics/RenderCore/V2/Renderer/RendererServer.h"
-#include "Graphics/RenderCore/V2/Renderer/VoxelizerBase.h"
-#include "Graphics/RenderCore/V2/Renderer/VoxelGIRenderer.h"
-#include "Graphics/RenderCore/V2/ShaderProgram.h"
-#include "Graphics/RenderCore/V2/ScenePresentation.h"
-#include "Graphics/RenderCore/V2/RenderConfig.h"
+#include "ZenRender/Features/DeferredLightingRenderer.h"
+#include "ZenRender/Features/GI/HybridGIRenderer.h"
+#include "ZenRender/Renderer/RenderOverlay.h"
+#include "ZenRender/Renderer/RendererServer.h"
+#include "ZenRender/Features/GI/VoxelizerBase.h"
+#include "ZenRender/Features/GI/VoxelGIRenderer.h"
+#include "ZenRender/Renderer/ShaderPrograms.h"
+#include "Graphics/RenderCore/RenderingSettings.h"
+#include "Graphics/RenderCore/ScenePresentation.h"
+#include "Graphics/RenderCore/RenderConfig.h"
 #include <volk.h>
 #include "ZenRHI/Vulkan/VulkanInterop.h"
 #include "ZenRHI/RHIShaderUtil.h"
@@ -78,7 +80,7 @@ TEST_P(EditorRendering, RenderGraphCaptureTracksSceneSettingsAndExcludesPresenta
     EditorRenderingScope      scope(GetParam());
     rc::RenderDevice&         device = *scope.device;
     EditorController&         editor = scope.editor;
-    EditorRenderingValidation validation;
+    EditorRenderingValidation validation(device);
     RHIViewport*              presentation = device.CreateViewport(window.GetRHIWindowHandle(), 400, 300, false);
     ASSERT_NE(presentation, nullptr);
     ASSERT_TRUE(editor.Init());
@@ -99,6 +101,47 @@ TEST_P(EditorRendering, RenderGraphCaptureTracksSceneSettingsAndExcludesPresenta
               rc::RenderFrameResult::eSubmitted);
     EXPECT_TRUE(snapshot.accepted);
     EXPECT_TRUE(device.GetRDGMetrics().GetLastSnapshot().sceneDispatch);
+    EXPECT_NE(std::ranges::find(snapshot.passes, "SkyboxDraw", &rc::RDGDebugPass::name), snapshot.passes.end());
+    device.NextFrame();
+
+    // A nested override changes the built passes. A well-typed graph that
+    // presents an unwritten scene target must leave that override installed.
+    FeatureGraphDocument draft;
+    ASSERT_TRUE(draft.New());
+    ASSERT_TRUE(draft.Select("Skybox"));
+    draft.WrapSelected();
+    draft.Selected()->parameters = {{"visible", false}};
+    rc::RenderDiagnostic diagnostic;
+    ASSERT_TRUE(server.ConfigureScenePipeline(draft.graph, diagnostic)) << diagnostic.message;
+    // A diagnostic view can skip all other scene writers. A bypassed Debug
+    // step or a skipped Skybox would leave the last frame in the scene target.
+    for (NameID writer : {NameID("Skybox"), NameID("Debug")})
+    {
+        ASSERT_TRUE(draft.New());
+        ASSERT_TRUE(draft.Select(writer));
+        rc::RenderStep& step = *draft.Selected();
+        step.disabled        = true;
+        if (writer == "Debug")
+        {
+            step.bypass = {{"color", {"ToneMapping", "color"}}};
+        }
+        ASSERT_TRUE(draft.graph.Validate(diagnostic)) << diagnostic.message;
+        EXPECT_FALSE(server.ConfigureScenePipeline(draft.graph, diagnostic));
+    }
+
+    ASSERT_TRUE(draft.New(true));
+    draft.Add("Workspace", 0, 0);
+    draft.Add("Presentation", 0, 0);
+    draft.Connect({"Workspace", "color"}, "Presentation", "color");
+    draft.graph.results = {{"Presentation", "color"}};
+    ASSERT_TRUE(draft.graph.Validate(diagnostic)) << diagnostic.message;
+    EXPECT_FALSE(server.ConfigureScenePipeline(draft.graph, diagnostic));
+    ASSERT_EQ(server.DispatchRenderWorkloads(editor.GetViewport().GetRenderView(), nullptr, true, presentation, &snapshot),
+              rc::RenderFrameResult::eSubmitted);
+    const auto clear = std::ranges::find(snapshot.passes, "SkyboxClear", &rc::RDGDebugPass::name);
+    ASSERT_NE(clear, snapshot.passes.end());
+    EXPECT_EQ(clear->featureInstance, "Skybox/Skybox");
+    EXPECT_EQ(std::ranges::find(snapshot.passes, "SkyboxDraw", &rc::RDGDebugPass::name), snapshot.passes.end());
     const uint64_t firstFrame    = snapshot.frame;
     const uint64_t firstRevision = editor.GetRenderingState().GetAppliedRevision();
     device.NextFrame();
@@ -154,7 +197,7 @@ TEST_P(EditorRendering, PlayWindowReusesSceneAndRestoresAfterPauseResizeAndQuit)
     EditorRenderingScope      scope(GetParam());
     rc::RenderDevice&         device = *scope.device;
     EditorController&         editor = scope.editor;
-    EditorRenderingValidation validation;
+    EditorRenderingValidation validation(device);
     RHIViewport*              editorPresentation = device.CreateViewport(editorWindow.GetRHIWindowHandle(), 400, 300, false);
     ASSERT_NE(editorPresentation, nullptr);
     ASSERT_TRUE(editor.Init());
@@ -596,7 +639,7 @@ TEST_P(EditorRendering, SceneCompositorRetainsAndLetterboxesWithoutSceneWork)
 {
     EditorRenderingScope      scope(GetParam());
     rc::RenderDevice&         device = *scope.device;
-    EditorRenderingValidation validation;
+    EditorRenderingValidation validation(device);
     rc::RenderView            source;
     rc::RenderView            destination;
     rc::SceneCompositor       compositor;
@@ -642,15 +685,16 @@ TEST_P(EditorRendering, SceneCompositorRetainsAndLetterboxesWithoutSceneWork)
 TEST_P(EditorRendering, RendererStartsWithExplicitGIAndMarkerSettings)
 {
     rc::RenderingSettings initial;
-    initial.gi.resolution              = 64;
-    initial.gi.shadowMapResolution     = 128;
-    initial.gi.cone.samples            = 1;
-    initial.gi.cone.rayProvider        = rc::VoxelGISettings::RayProvider::Voxel;
-    initial.gi.cone.indirectIntensity  = 0.375f;
-    initial.lightMarkers               = true;
-    initial.lightMarkerSize            = 0.047f;
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam(), false, &initial);
-    const rc::RendererServer&   server = *device->GetRendererServer();
+    initial.gi.resolution             = 64;
+    initial.gi.shadowMapResolution    = 128;
+    initial.gi.cone.samples           = 1;
+    initial.gi.cone.rayProvider       = rc::VoxelGISettings::RayProvider::Voxel;
+    initial.gi.cone.indirectIntensity = 0.375f;
+    initial.lightMarkers              = true;
+    initial.lightMarkerSize           = 0.047f;
+    EditorTestDevice          host    = CreateDevice(GetParam(), false, &initial);
+    rc::RenderDevice*         device  = host.device.Get();
+    const rc::RendererServer& server  = *device->GetRendererServer();
     EXPECT_EQ(server.GetVoxelGISettings().resolution, initial.gi.resolution);
     EXPECT_EQ(server.GetVoxelGISettings().shadowMapResolution, initial.gi.shadowMapResolution);
     EXPECT_EQ(server.RequestVoxelizer()->GetVoxelTexResolution(), initial.gi.resolution);
@@ -658,8 +702,9 @@ TEST_P(EditorRendering, RendererStartsWithExplicitGIAndMarkerSettings)
     EXPECT_TRUE(server.RequestDeferredLightingRenderer()->GetLightMarkersEnabled());
     EXPECT_FLOAT_EQ(server.RequestDeferredLightingRenderer()->GetLightMarkerSize(), initial.lightMarkerSize);
     device->WaitForPreviousFrames();
-    rc::ShaderProgramManager::GetInstance().Destroy();
-    device->Destroy();
+
+    host.server.Reset();
+    EXPECT_EQ(device->GetRendererServer(), nullptr);
 }
 
 TEST_P(EditorRendering, PresentationOnlyFramesPreserveFrozenSceneAndRendererState)
@@ -717,7 +762,8 @@ TEST_P(EditorRendering, PresentationOnlyFramesPreserveFrozenSceneAndRendererStat
 
 TEST_P(EditorRendering, ApplicationContinuesAfterDeclineAndRecordingFailureButStopsWhenBlocked)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -764,7 +810,8 @@ TEST_P(EditorRendering, ApplicationContinuesAfterDeclineAndRecordingFailureButSt
 
 TEST_P(EditorRendering, OffscreenSceneAndAsyncVisibleSurfacePickingWithoutWindowOrImGui)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     ASSERT_NE(device->GetRendererServer(), nullptr);
 
@@ -875,8 +922,9 @@ TEST_P(EditorRendering, OffscreenSceneAndAsyncVisibleSurfacePickingWithoutWindow
 
 TEST_P(EditorRendering, PicksValidateViewAtRecordingAndSurviveLaterNavigation)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
-    EditorController            editor(*device);
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
+    EditorController  editor(*device);
     ASSERT_TRUE(editor.Init());
     ASSERT_TRUE(editor.Load(Fixture("inspection.gltf")));
     const NodeId first{editor.GetScene().GetGeneration(), 1};
@@ -946,7 +994,8 @@ TEST_P(EditorRendering, PicksValidateViewAtRecordingAndSurviveLaterNavigation)
 
 TEST_P(EditorRendering, TexturePreviewsFollowTheOpenScene)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -991,7 +1040,8 @@ TEST_P(EditorRendering, TexturePreviewsFollowTheOpenScene)
 
 TEST_P(EditorRendering, ActionsAndDeferredLoadsRunThroughTheController)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -1081,8 +1131,9 @@ TEST_P(EditorRendering, ActionsAndDeferredLoadsRunThroughTheController)
 
 TEST_P(EditorRendering, MixedFormatsAndCancellationPreserveThePublishedScene)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
-    EditorController            editor(*device);
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
+    EditorController  editor(*device);
     ASSERT_TRUE(editor.Init());
     ASSERT_TRUE(editor.ResizeViewport(96, 96));
     ASSERT_TRUE(editor.Load(Fixture("inspection.gltf")));
@@ -1168,7 +1219,8 @@ TEST_P(EditorRendering, MixedFormatsAndCancellationPreserveThePublishedScene)
 
 TEST_P(EditorRendering, InteractiveLoadingPublishesInStagesAndPreservesTheSceneOnFailure)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     // Match the editor's default. Voxel visualization alone misses stale PBR
     // texture bindings when the old scene renders between prepare and commit.
@@ -1290,7 +1342,8 @@ TEST(EditorMeshPreviewShader, DeclaresTheSceneVertexLayoutAndSharedConstants)
 
 TEST_P(EditorRendering, MeshPreviewRendersSelectedMeshesInItsOwnImage)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -1367,7 +1420,8 @@ TEST_P(EditorRendering, MeshPreviewRendersSelectedMeshesInItsOwnImage)
 
 TEST_P(EditorRendering, SkinnedMeshPreviewFramesThePreparedGeometry)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -1437,7 +1491,8 @@ TEST_P(EditorRendering, SkinnedMeshPreviewFramesThePreparedGeometry)
 
 TEST_P(EditorRendering, DiscardedCandidatePreservesUnrenderedEnvironmentWork)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     device->GetRendererServer()->SetRenderOption(rc::RenderOption::ePBR);
 
@@ -1494,7 +1549,8 @@ TEST_P(EditorRendering, DiscardedCandidatePreservesUnrenderedEnvironmentWork)
 
 TEST_P(EditorRendering, FailedTextureUploadRejectsCandidateAndPreservesActiveScene)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     device->GetRendererServer()->SetRenderOption(rc::RenderOption::ePBR);
 
@@ -1582,7 +1638,8 @@ TEST_P(EditorRendering, FailedTextureUploadRejectsCandidateAndPreservesActiveSce
 
 TEST_P(EditorRendering, EnvironmentSwitchIsTransactionalAndSurvivesSceneReplacement)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     device->GetRendererServer()->SetRenderOption(rc::RenderOption::ePBR);
 
@@ -1757,7 +1814,8 @@ TEST_P(EditorRendering, EnvironmentSwitchIsTransactionalAndSurvivesSceneReplacem
 
 TEST_P(EditorRendering, SceneChangesApplyConfiguredEnvironmentLightingWithImportedLights)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -1805,7 +1863,8 @@ TEST_P(EditorRendering, SceneChangesApplyConfiguredEnvironmentLightingWithImport
 
 TEST_P(EditorRendering, RestoringAuthoredEnvironmentRestoresIntensityAndOrientation)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     device->GetRendererServer()->SetRenderOption(rc::RenderOption::ePBR);
 
@@ -1907,7 +1966,8 @@ TEST_P(EditorRendering, RestoringAuthoredEnvironmentRestoresIntensityAndOrientat
 
 TEST_P(EditorRendering, CubemapContainersRejectTruncatedAndUnsupportedFiles)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -1985,8 +2045,9 @@ TEST_P(EditorRendering, CubemapContainersRejectTruncatedAndUnsupportedFiles)
 
 TEST_P(EditorRendering, ManualLightPositionsPreviewAndRestoreWithoutChangingRuntimeIdentity)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
-    EditorController            editor(*device);
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
+    EditorController  editor(*device);
     ASSERT_TRUE(editor.Init());
     ASSERT_TRUE(editor.Load(Fixture("inspection.gltf")));
     ASSERT_TRUE(editor.ResizeViewport(128, 128));
@@ -2030,7 +2091,8 @@ TEST_P(EditorRendering, ManualLightPositionsPreviewAndRestoreWithoutChangingRunt
 
 TEST_P(EditorRendering, RenderingConfigurationLightsCameraAndResourceApply)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -2236,7 +2298,8 @@ TEST_P(EditorRendering, RenderingConfigurationLightsCameraAndResourceApply)
 
 TEST_P(EditorRendering, VoxelDebugShowsOpaqueSRGBAlbedoWithoutLighting)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -2300,7 +2363,8 @@ TEST_P(EditorRendering, VoxelDebugShowsOpaqueSRGBAlbedoWithoutLighting)
 
 TEST_P(EditorRendering, DebugOutputsRetireAcrossModeSceneAndExtentChanges)
 {
-    UniquePtr<rc::RenderDevice> device          = CreateDevice(GetParam());
+    EditorTestDevice            host            = CreateDevice(GetParam());
+    rc::RenderDevice*           device          = host.device.Get();
     const rc::RDGMetricsOptions previousMetrics = device->GetRDGMetrics().GetOptions();
 
     EditorController editor(*device);
@@ -2600,7 +2664,8 @@ TEST_P(EditorRendering, DebugOutputsRetireAcrossModeSceneAndExtentChanges)
 
 TEST_P(EditorRendering, VoxelDebugViewsSurviveGridDownsizingAndAnUnusedSliceSelection)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -2677,7 +2742,8 @@ TEST_P(EditorRendering, VoxelDebugViewsSurviveGridDownsizingAndAnUnusedSliceSele
 
 TEST_P(EditorRendering, CameraLightChangesDirectPixelsWithoutSceneLights)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -2805,8 +2871,9 @@ uint64_t PixelEnergy(const HeapVector<uint8_t>& pixels)
 
 TEST_P(EditorRendering, LightingTiersSwitchWithoutMixedProviders)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam(), true);
-    EditorController            editor(*device);
+    EditorTestDevice  host   = CreateDevice(GetParam(), true);
+    rc::RenderDevice* device = host.device.Get();
+    EditorController  editor(*device);
     ASSERT_TRUE(editor.Init());
     ASSERT_TRUE(editor.Load(Fixture("shadow_toggle.gltf")));
     ASSERT_TRUE(editor.ResizeViewport(96, 64));
@@ -3054,8 +3121,9 @@ TEST_P(EditorRendering, ComputeSceneReplacementKeepsRenderingWhilePreparingGeome
 
 TEST_P(EditorRendering, ColdHardwareToComputeSwitchKeepsRenderingUntilReady)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam(), true);
-    EditorController            editor(*device);
+    EditorTestDevice  host   = CreateDevice(GetParam(), true);
+    rc::RenderDevice* device = host.device.Get();
+    EditorController  editor(*device);
     ASSERT_TRUE(editor.Init());
     if (device->GetGPUInfo().rayQuery.IsUsable())
     {
@@ -3116,8 +3184,9 @@ TEST_P(EditorRendering, ColdHardwareToComputeSwitchKeepsRenderingUntilReady)
 
 TEST_P(EditorRendering, ShadowPreflightFollowsRayOrMapSelection)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam(), true);
-    EditorController            editor(*device);
+    EditorTestDevice  host   = CreateDevice(GetParam(), true);
+    rc::RenderDevice* device = host.device.Get();
+    EditorController  editor(*device);
     ASSERT_TRUE(editor.Init());
     ASSERT_TRUE(editor.Load(Fixture("shadow_toggle.gltf")));
     ASSERT_TRUE(editor.ResizeViewport(96, 64));
@@ -3196,7 +3265,8 @@ TEST_P(EditorRendering, ShadowPreflightFollowsRayOrMapSelection)
 // on/off/on frames with GI and environment contributions disabled to isolate it.
 TEST_P(EditorRendering, MeshShadowsChangeDirectLightingWithoutApply)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -3336,7 +3406,8 @@ TEST_P(EditorRendering, MeshShadowsChangeDirectLightingWithoutApply)
 
 TEST_P(EditorRendering, LightBallRelightsVoxelsWithoutRevoxelizingAndHoldsPosition)
 {
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 
@@ -3471,7 +3542,8 @@ TEST_P(EditorRendering, DISABLED_LightBallSponzaCapture)
 
     ASSERT_FALSE(directoryError) << directoryError.message();
 
-    UniquePtr<rc::RenderDevice> device = CreateDevice(GetParam());
+    EditorTestDevice  host   = CreateDevice(GetParam());
+    rc::RenderDevice* device = host.device.Get();
 
     EditorController editor(*device);
 

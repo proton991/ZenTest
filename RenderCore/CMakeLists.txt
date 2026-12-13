@@ -51,7 +51,9 @@ set_tests_properties(ResourceOwnershipTest PROPERTIES LABELS "unit" TIMEOUT 60)
 
 if(NOT ZEN_RHI_USE_INSTALLED)
     add_executable(EngineShaderReflectionTest Unit/EngineShaderReflectionTests.cpp)
-    target_include_directories(EngineShaderReflectionTest PRIVATE "${ZEN_RHI_SOURCE_DIR}/src")
+    target_include_directories(EngineShaderReflectionTest PRIVATE "${ZEN_RHI_SOURCE_DIR}/Source")
+    target_compile_definitions(EngineShaderReflectionTest PRIVATE
+        ZEN_RENDER_SHADER_DIR="${ZenRender_SHADER_DIR}" ZEN_APP_SHADER_DIR="${ZEN_ENGINE_SOURCE_DIR}/Data/Shaders")
     target_link_libraries(EngineShaderReflectionTest PRIVATE ZenCore gtest_main ZenVulkanTestSupport)
     add_dependencies(EngineShaderReflectionTest SpvShaders)
     add_test(NAME EngineShaderReflectionTest COMMAND EngineShaderReflectionTest)
@@ -96,13 +98,13 @@ foreach(SHADER scene_array_views.comp scene_spatial_views.comp scene_normal_samp
     add_custom_command(OUTPUT "${OUTPUT}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${ASSET_UPLOAD_SHADER_PATH}"
         COMMAND ${GLSL_VALIDATOR} --target-env spirv1.3 -V "${SOURCE}"
-                "-I${ZEN_ENGINE_SOURCE_DIR}/ZenCore/Include"
-                "-I${ZEN_ENGINE_SOURCE_DIR}/Data/Shaders"
+                "-I${ZenRender_INCLUDE_DIR}"
+                "-I${ZenRender_SHADER_DIR}"
                 "-I${ZEN_RHI_INCLUDE_DIR}"
                 -o "${OUTPUT}" --depfile "${OUTPUT}.d"
         DEPENDS "${SOURCE}"
-                "${ZEN_ENGINE_SOURCE_DIR}/Data/Shaders/Common/material.glsl"
-                "${ZEN_ENGINE_SOURCE_DIR}/Data/Shaders/Common/bindless_heap.glsl"
+                "${ZenRender_SHADER_DIR}/Common/material.glsl"
+                "${ZenRender_SHADER_DIR}/Common/bindless_heap.glsl"
                 "${ZEN_RHI_INCLUDE_DIR}/ZenRHI/Shader/Bindless.h"
         DEPFILE "${OUTPUT}.d" VERBATIM)
     list(APPEND ASSET_UPLOAD_SHADER_BINARIES "${OUTPUT}")

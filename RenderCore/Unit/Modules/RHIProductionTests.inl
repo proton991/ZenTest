@@ -28,7 +28,7 @@ TEST_F(RenderCoreTest, BufferHelpersRejectAllocationFailuresAndRetry)
 
 TEST_F(RenderCoreTest, StagingAllocationFailureDoesNotPublishAnInvalidBlock)
 {
-    StagingBufferManager manager(64, 128);
+    StagingBufferManager manager(*device, 64, 128);
     StagingAllocation    allocation;
     rhi->failBufferCreationAt = rhi->bufferCreations + 1;
 

@@ -49,8 +49,6 @@ static void PrepareLifetimeSkybox(TestRHI* rhi, RenderDevice* device)
 
         CreateTestShaderProgram(device, shader[0]);
     }
-
-    device->GetRendererServer()->RequestSkyboxRenderer()->Init();
 }
 
 TEST_F(RenderCoreEnvironmentTest, BC6HEnvironmentUploadsAuthoredCubeBlocksAndKeepsFloatIrradiance)
@@ -71,7 +69,7 @@ TEST_F(RenderCoreEnvironmentTest, BC6HEnvironmentUploadsAuthoredCubeBlocksAndKee
         blocks->emplace_back(face < 6 ? 64 : 16, static_cast<uint8_t>(face + 1));
     }
     light.specularBlockMipFaces = blocks;
-    StagingBufferManager staging(1024 * 1024, 1024 * 1024);
+    StagingBufferManager staging(*device, 1024 * 1024, 1024 * 1024);
     StagingUploadQueue   uploads(device, &staging);
     StagingAllocation    probe;
     ASSERT_EQ(staging.Allocate(16, 16, &probe), StagingFlushAction::eNone);
@@ -155,7 +153,7 @@ TEST_F(RenderCoreEnvironmentTest, BC6HEnvironmentRejectsMalformedAndUnsupportedC
         {
             rhi->copyCapabilities[DataFormat::eBC6HUFloatBlock] = {};
         }
-        StagingBufferManager staging(4096, 4096);
+        StagingBufferManager staging(*device, 4096, 4096);
         StagingUploadQueue   uploads(device, &staging);
         TextureManager       textures(device, &uploads);
         EnvTexture           environment;
@@ -187,7 +185,7 @@ TEST_F(RenderCoreTest, SceneTextureReleaseKeepsCachedAssetsAndOtherScenesAlive)
 
     AddLifetimeTexture(source);
 
-    StagingBufferManager staging(1024, 4096);
+    StagingBufferManager staging(*device, 1024, 4096);
 
     StagingUploadQueue uploads(device, &staging);
 
@@ -256,7 +254,8 @@ TEST_F(RenderCoreTest, SceneTextureReleaseKeepsCachedAssetsAndOtherScenesAlive)
 
 TEST_F(RenderCoreTest, PartialSceneTextureAllocationPublishesCleanupHandles)
 {
-    sg::Scene source;
+    TextureManager sceneTextures(device, device->GetUploadQueue());
+    sg::Scene      source;
 
     AddLifetimeTexture(source);
 
@@ -268,7 +267,7 @@ TEST_F(RenderCoreTest, PartialSceneTextureAllocationPublishesCleanupHandles)
 
     rhi->failTextureCreationAt = rhi->textureCreations + 2;
 
-    device->LoadSceneTextures(&source, outputs);
+    sceneTextures.LoadSceneTextures(&source, outputs);
 
     ASSERT_EQ(outputs.size(), 2u);
 
@@ -278,7 +277,7 @@ TEST_F(RenderCoreTest, PartialSceneTextureAllocationPublishesCleanupHandles)
 
     const uint64_t id = outputs[0]->GetTexture()->GetStableId();
 
-    EXPECT_TRUE(device->ReleaseSceneTexture(outputs[0]->GetTexture()));
+    EXPECT_TRUE(sceneTextures.ReleaseSceneTexture(outputs[0]->GetTexture()));
 
     ASSERT_TRUE(device->PrepareForResourceReconfiguration());
 
@@ -291,7 +290,7 @@ TEST_F(RenderCoreTest, FailedTextureStagingRetiresUnpublishedDestination)
 
     AddLifetimeTexture(source);
 
-    StagingBufferManager staging(1024, 4096);
+    StagingBufferManager staging(*device, 1024, 4096);
 
     StagingUploadQueue uploads(device, &staging);
 
@@ -324,7 +323,8 @@ TEST_F(RenderCoreTest, FailedTextureStagingRetiresUnpublishedDestination)
 
 TEST_F(RenderCoreEnvironmentTest, SceneReadinessRejectsMissingBuffersTexturesAndSamplers)
 {
-    sg::Scene source;
+    TextureManager sceneTextures(device, device->GetUploadQueue());
+    sg::Scene      source;
 
     AddLifetimeTexture(source);
 
@@ -340,9 +340,10 @@ TEST_F(RenderCoreEnvironmentTest, SceneReadinessRejectsMissingBuffersTexturesAnd
         *buffer = device->CreateStorageBuffer(64, nullptr, "readiness_buffer");
     }
 
-    device->LoadSceneTextures(&source, sceneInputs.textures);
+    sceneInputs.textureOwner = &sceneTextures;
+    sceneTextures.LoadSceneTextures(&source, sceneInputs.textures);
 
-    device->LoadSceneEnvironment(&source, &sceneInputs.environment);
+    sceneTextures.LoadSceneEnvironment(&source, &sceneInputs.environment);
 
     sceneInputs.samplers.push_back(device->CreateSampler(RHISamplerCreateInfo::CreateLinearRepeat()));
 
@@ -453,7 +454,8 @@ TEST_F(RenderCoreTest, InitialBufferUploadAllocationFailureRetiresUnpublishedDes
 
 TEST_F(RenderCoreEnvironmentTest, PartialEnvironmentAllocationRetiresPublishedCubemaps)
 {
-    sg::Scene source;
+    TextureManager sceneTextures(device, device->GetUploadQueue());
+    sg::Scene      source;
 
     AddLifetimeEnvironment(source);
 
@@ -463,7 +465,7 @@ TEST_F(RenderCoreEnvironmentTest, PartialEnvironmentAllocationRetiresPublishedCu
 
     rhi->failTextureCreationAt = rhi->textureCreations + 3;
 
-    device->LoadSceneEnvironment(&source, &environment);
+    sceneTextures.LoadSceneEnvironment(&source, &environment);
 
     ASSERT_NE(environment.pSkybox, nullptr);
 
@@ -479,9 +481,9 @@ TEST_F(RenderCoreEnvironmentTest, PartialEnvironmentAllocationRetiresPublishedCu
 
     const uint64_t irradianceId = environment.pIrradiance->GetStableId();
 
-    device->ReleaseSceneEnvironment(&environment);
+    sceneTextures.ReleaseSceneEnvironment(&environment);
 
-    device->ReleaseSceneEnvironment(&environment);
+    sceneTextures.ReleaseSceneEnvironment(&environment);
 
     EXPECT_EQ(environment.pSkybox, nullptr);
 
@@ -498,7 +500,8 @@ TEST_F(RenderCoreEnvironmentTest, PartialEnvironmentAllocationRetiresPublishedCu
 
 TEST_F(RenderCoreEnvironmentTest, ProductionSceneDestroyRetiresBuffersAndAliasedEnvironmentOnce)
 {
-    sg::Scene source;
+    TextureManager sceneTextures(device, device->GetUploadQueue());
+    sg::Scene      source;
 
     AddLifetimeTexture(source);
 
@@ -512,7 +515,8 @@ TEST_F(RenderCoreEnvironmentTest, ProductionSceneDestroyRetiresBuffersAndAliased
 
     ids.push_back(sceneInputs.indices->GetStableId());
 
-    device->LoadSceneTextures(&source, sceneInputs.textures);
+    sceneInputs.textureOwner = &sceneTextures;
+    sceneTextures.LoadSceneTextures(&source, sceneInputs.textures);
 
     ASSERT_EQ(sceneInputs.textures.size(), 1u);
 
@@ -520,7 +524,7 @@ TEST_F(RenderCoreEnvironmentTest, ProductionSceneDestroyRetiresBuffersAndAliased
 
     sceneInputs.textures.push_back(sceneInputs.textures[0]);
 
-    device->LoadSceneEnvironment(&source, &sceneInputs.environment);
+    sceneTextures.LoadSceneEnvironment(&source, &sceneInputs.environment);
 
     device->GetRendererServer()->RequestSkyboxRenderer()->CancelEnvironmentPreprocessing(&sceneInputs.environment);
 
@@ -602,6 +606,7 @@ TEST_F(RenderCoreTest, ProductionSceneDestroyAcceptsPartiallyInitializedAndEmpty
 
 TEST_F(RenderCoreEnvironmentTest, EnvironmentCancellationPreservesNewSceneAndClearsRejectedWork)
 {
+    TextureManager sceneTextures(device, device->GetUploadQueue());
     PrepareLifetimeSkybox(rhi, device);
 
     viewport.color = Texture();
@@ -622,11 +627,11 @@ TEST_F(RenderCoreEnvironmentTest, EnvironmentCancellationPreservesNewSceneAndCle
 
     EnvTexture old;
 
-    device->LoadSceneEnvironment(&source, &old);
+    sceneTextures.LoadSceneEnvironment(&source, &old);
 
-    device->LoadSceneEnvironment(&source, &sceneInputs.environment);
+    sceneTextures.LoadSceneEnvironment(&source, &sceneInputs.environment);
 
-    device->ReleaseSceneEnvironment(&old);
+    sceneTextures.ReleaseSceneEnvironment(&old);
 
     SceneData data{};
 
@@ -671,9 +676,9 @@ TEST_F(RenderCoreEnvironmentTest, EnvironmentCancellationPreservesNewSceneAndCle
 
     EnvTexture abandoned;
 
-    device->LoadSceneEnvironment(&source, &abandoned);
+    sceneTextures.LoadSceneEnvironment(&source, &abandoned);
 
-    device->ReleaseSceneEnvironment(&abandoned);
+    sceneTextures.ReleaseSceneEnvironment(&abandoned);
 
     ASSERT_TRUE(device->PrepareForResourceReconfiguration());
 

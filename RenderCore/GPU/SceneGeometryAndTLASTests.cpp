@@ -1,4 +1,5 @@
 #include "RenderCoreGPUFixture.h"
+#include "Graphics/RenderCore/RenderingSettings.h"
 
 namespace
 {
@@ -502,10 +503,12 @@ TEST_P(RayQueryIntegrationTest, GraphBuildQueryUpdateAndEmptyScene)
         tlas.description.allowUpdate = true;
         tlas.pDestination            = Structure(tlas.description, MakeVecView(&blas.pDestination, 1));
         ASSERT_NE(tlas.pDestination, nullptr);
-        const RHIAccelerationStructureBuildSizes blasSizes = GDynamicRHI->GetAccelerationStructureBuildSizes(blas.description);
-        const RHIAccelerationStructureBuildSizes tlasSizes = GDynamicRHI->GetAccelerationStructureBuildSizes(tlas.description);
-        const uint64_t                           alignment = device->GetGPUInfo().rayQuery.scratchAlignment;
-        RHIFlags<RHIBufferUsageFlagBits>         scratchUsage;
+        const RHIAccelerationStructureBuildSizes blasSizes =
+            device->GetRHI().GetAccelerationStructureBuildSizes(blas.description);
+        const RHIAccelerationStructureBuildSizes tlasSizes =
+            device->GetRHI().GetAccelerationStructureBuildSizes(tlas.description);
+        const uint64_t                   alignment = device->GetGPUInfo().rayQuery.scratchAlignment;
+        RHIFlags<RHIBufferUsageFlagBits> scratchUsage;
         scratchUsage.SetFlags(RHIBufferUsageFlagBits::eDeviceAddress, RHIBufferUsageFlagBits::eStorageBuffer);
         blas.pScratchBuffer = Buffer(static_cast<uint32_t>(std::max({blasSizes.buildScratchSize, blasSizes.updateScratchSize,
                                                                      tlasSizes.buildScratchSize, tlasSizes.updateScratchSize})

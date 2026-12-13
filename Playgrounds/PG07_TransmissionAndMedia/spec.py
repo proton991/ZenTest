@@ -25,7 +25,7 @@ from common import (
 )
 from metrics import MITSUBA_REF_THRESHOLDS
 from playground_base import ViewSpec, build_views_references, evaluate_view
-from Playgrounds.generators.gltf_util import (
+from Playgrounds.Generators.gltf_util import (
     GltfBuilder,
     box_mesh,
     make_decal_texture,

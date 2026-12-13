@@ -22,7 +22,7 @@ from common import (
 )
 from metrics import MITSUBA_REF_THRESHOLDS
 from playground_base import ViewSpec, build_views_references, evaluate_view
-from Playgrounds.generators.gltf_util import GltfBuilder, box_mesh, make_light_entry, quad_mesh, rot_y_quat, to_normalized
+from Playgrounds.Generators.gltf_util import GltfBuilder, box_mesh, make_light_entry, quad_mesh, rot_y_quat, to_normalized
 from reference import load_gltf_primitives
 
 import numpy as np

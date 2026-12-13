@@ -1,10 +1,10 @@
-#include "Math/Math.h"
+#include "ZenRender/Scene/Math.h"
 #include "ForwardBlendFixture.inl"
 
 TEST_P(RasterComputeGPUTest, EquivalentBlendNodesPreserveSortedPixelsAndReduceNativeDraws)
 {
     ForwardBlendDrawCounters counters;
-    EnsureRendererServer();
+    ASSERT_TRUE(SharedGPUDevicePool::EnsureRendererServer(device));
     RendererServer& server = *device->GetRendererServer();
     server.SetRenderOption(RenderOption::ePBR);
     rc::TextureFormat format;
@@ -100,7 +100,7 @@ TEST_P(RasterComputeGPUTest, EquivalentBlendNodesPreserveSortedPixelsAndReduceNa
 
 TEST_P(RasterComputeGPUTest, PackedMaterialUVsMatchArbitrarySetsAndSpecularGlossiness)
 {
-    EnsureRendererServer();
+    ASSERT_TRUE(SharedGPUDevicePool::EnsureRendererServer(device));
     RendererServer& server = *device->GetRendererServer();
     server.SetRenderOption(RenderOption::ePBR);
     rc::TextureFormat format;
@@ -177,7 +177,7 @@ TEST_P(RasterComputeGPUTest, PackedMaterialUVsMatchArbitrarySetsAndSpecularGloss
 
 TEST_P(RasterComputeGPUTest, OpaqueCorePreservesBlendPixelsAndTracksEligibility)
 {
-    EnsureRendererServer();
+    ASSERT_TRUE(SharedGPUDevicePool::EnsureRendererServer(device));
     RendererServer& server = *device->GetRendererServer();
     server.SetRenderOption(RenderOption::ePBR);
     DeferredLightingRenderer& renderer = *server.RequestDeferredLightingRenderer();
@@ -291,7 +291,7 @@ TEST_P(RasterComputeGPUTest, OpaqueCorePreservesBlendPixelsAndTracksEligibility)
 
 TEST_P(RasterComputeGPUTest, AutomaticOpaqueCoreUsesFilteredMipStatistics)
 {
-    EnsureRendererServer();
+    ASSERT_TRUE(SharedGPUDevicePool::EnsureRendererServer(device));
     for (uint32_t mode = 0; mode < 4; ++mode)
     {
         SCOPED_TRACE(mode);
@@ -344,7 +344,7 @@ TEST_P(RasterComputeGPUTest, AutomaticOpaqueCoreUsesFilteredMipStatistics)
 
 TEST_P(RasterComputeGPUTest, ForwardDrawCacheTracksCommittedSceneAndViewChanges)
 {
-    EnsureRendererServer();
+    ASSERT_TRUE(SharedGPUDevicePool::EnsureRendererServer(device));
     ForwardDrawCache cache;
     ForwardDrawKey   previous;
     const Mat4       identity(1);

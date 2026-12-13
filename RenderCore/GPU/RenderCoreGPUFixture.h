@@ -1,29 +1,30 @@
 #pragma once
 #include <span>
-#include "Graphics/RenderCore/V2/RenderConfig.h"
-#include "Math/Math.h"
+#include "Graphics/RenderCore/RenderConfig.h"
+#include "Graphics/RenderCore/TextureManager.h"
+#include "ZenRender/Scene/Math.h"
 #include "AssetLib/SceneRuntimeBuilder.h"
 #include "AssetLib/SceneLoader.h"
-#include "Graphics/RenderCore/V2/RenderDevice.h"
-#include "Graphics/RenderCore/V2/ShaderProgram.h"
-#include "Graphics/RenderCore/V2/SceneRayQuery.h"
-#include "Graphics/RenderCore/V2/DistanceFieldScene.h"
-#include "Graphics/RenderCore/V2/ComputeDispatch.h"
-#include "Graphics/RenderCore/V2/Renderer/VoxelizerBase.h"
-#include "Graphics/RenderCore/V2/Renderer/VoxelGIRenderer.h"
-#include "Graphics/RenderCore/V2/Renderer/HybridGIRenderer.h"
-#include "Graphics/RenderCore/V2/Renderer/SceneShadowRenderer.h"
-#include "Graphics/RenderCore/V2/Renderer/RendererServer.h"
-#include "Graphics/RenderCore/V2/Renderer/DeferredLightingRenderer.h"
-#include "Graphics/RenderCore/V2/Renderer/GBuffer.h"
-#include "Graphics/RenderCore/V2/Renderer/SceneCulling.h"
-#include "Graphics/RenderCore/V2/Renderer/ForwardDrawCache.h"
-#include "Graphics/RenderCore/V2/Renderer/ForwardDepthSort.h"
-#include "Graphics/RenderCore/V2/Renderer/RendererUtils.h"
-#include "Graphics/Shared/ReSTIRGI.h"
-#include "Graphics/Shared/LightingCapture.h"
-#include "Graphics/Shared/EnvironmentSampling.h"
-#include "Graphics/RenderCore/V2/RenderScene.h"
+#include "ZenRender/Runtime/RenderDevice.h"
+#include "ZenRender/Runtime/ShaderProgram.h"
+#include "ZenRender/Scene/SceneRayQuery.h"
+#include "ZenRender/Scene/DistanceFieldScene.h"
+#include "ZenRender/Features/ComputeDispatch.h"
+#include "ZenRender/Features/GI/VoxelizerBase.h"
+#include "ZenRender/Features/GI/VoxelGIRenderer.h"
+#include "ZenRender/Features/GI/HybridGIRenderer.h"
+#include "ZenRender/Features/SceneShadowRenderer.h"
+#include "ZenRender/Renderer/RendererServer.h"
+#include "ZenRender/Features/DeferredLightingRenderer.h"
+#include "ZenRender/Features/GBuffer.h"
+#include "ZenRender/Features/SceneCulling.h"
+#include "ZenRender/Features/ForwardDrawCache.h"
+#include "ZenRender/Features/ForwardDepthSort.h"
+#include "ZenRender/Features/RendererUtils.h"
+#include "ZenRender/Features/Shared/ReSTIRGI.h"
+#include "ZenRender/Features/Shared/LightingCapture.h"
+#include "ZenRender/Features/Shared/EnvironmentSampling.h"
+#include "Graphics/RenderCore/RenderScene.h"
 #include "ZenRHI/RHIGPUFrameTiming.h"
 #include "SceneGraph/Camera.h"
 #include "SceneGraph/Light.h"
@@ -60,8 +61,8 @@ class SharedGPUDevicePool
 {
 public:
     static RenderDevice* Acquire(uint32_t executionMode, bool hardwareRayTracing);
-    static void          EnsureEngineShadersBuilt(RenderDevice* device);
-    static void          EnsureRendererServer(RenderDevice* device);
+    static bool          EnsureEngineShadersBuilt(RenderDevice* device);
+    static bool          EnsureRendererServer(RenderDevice* device);
     static void          ResetBetweenTests(RenderDevice* device);
     static void          Shutdown();
 };
@@ -73,19 +74,10 @@ protected:
     HeapVector<RHIBuffer*>                buffers;
     HeapVector<RHITexture*>               textures;
     HeapVector<RHIAccelerationStructure*> structures;
+    UniquePtr<TextureManager>             textureManager;
 
     void SetUp() override;
     void TearDown() override;
-
-    void EnsureEngineShadersBuilt()
-    {
-        SharedGPUDevicePool::EnsureEngineShadersBuilt(device);
-    }
-
-    void EnsureRendererServer()
-    {
-        SharedGPUDevicePool::EnsureRendererServer(device);
-    }
 
     RHIBuffer* Buffer(uint32_t                         size,
                       RHIFlags<RHIBufferUsageFlagBits> usage,
@@ -126,11 +118,6 @@ protected:
 
     void SetUp() override;
     void TearDown() override;
-
-    void EnsureRendererServer()
-    {
-        SharedGPUDevicePool::EnsureRendererServer(device);
-    }
 
     RHIBuffer* Buffer(uint32_t bytes, RHIBufferAllocateType type, const void* data = nullptr);
 };

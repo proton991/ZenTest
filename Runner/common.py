@@ -149,7 +149,7 @@ def read_ktx_cubemap(path: Path | str) -> np.ndarray:
 
 
 def linear_to_srgb(linear_rgb: np.ndarray) -> np.ndarray:
-    """Exact IEC sRGB transfer matching Data/Shaders/Common/linear_to_srgb.glsl."""
+    """Exact IEC sRGB transfer matching ZenRender/Shaders/Common/linear_to_srgb.glsl."""
     v = np.maximum(np.asarray(linear_rgb, dtype=np.float32), 0.0)
     return np.where(v <= 0.0031308, 12.92 * v, 1.055 * np.power(np.maximum(v, 1e-12), 1.0 / 2.4) - 0.055)
 
@@ -160,7 +160,7 @@ def srgb_to_linear(srgb_01: np.ndarray) -> np.ndarray:
 
 
 def reinhard_to_srgb_u8(linear_rgb: np.ndarray) -> np.ndarray:
-    """Exact display transform matching Data/Shaders/SceneRenderer/forward_tonemap.frag."""
+    """Exact display transform matching ZenRender/Shaders/SceneRenderer/forward_tonemap.frag."""
     v = np.maximum(np.asarray(linear_rgb, dtype=np.float32), 0.0)
     mapped = v / (v + 1.0)
     srgb = np.clip(linear_to_srgb(mapped), 0.0, 1.0)

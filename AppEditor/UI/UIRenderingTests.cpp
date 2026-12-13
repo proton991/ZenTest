@@ -1,5 +1,5 @@
 #include "UI/UIRenderer.h"
-#include "Graphics/RenderCore/V2/RenderConfig.h"
+#include "Graphics/RenderCore/RenderConfig.h"
 #include <gtest/gtest.h>
 #include <cstring>
 
@@ -55,7 +55,8 @@ TEST_P(UIRenderingNative, TextureGenerationsAndQueuedResourcesWithoutImGuiOrWind
 {
     zen::rc::RenderConfig::GetInstance().rhiDevice.SetRayTracingDisabled(true);
 
-    rc::RenderDevice device(RHIAPIType::eVulkan, 2, GetParam());
+    UniquePtr<rc::RenderDevice> owner  = rc::CreateRenderDevice(2, GetParam());
+    rc::RenderDevice&           device = *owner;
 
     device.Init(nullptr);
 
@@ -130,8 +131,6 @@ TEST_P(UIRenderingNative, TextureGenerationsAndQueuedResourcesWithoutImGuiOrWind
 
     device.DestroyTexture(target);
 
-    rc::ShaderProgramManager::GetInstance().Destroy();
-
     device.Destroy();
 }
 
@@ -141,7 +140,8 @@ TEST_P(UIRenderingNative, BatchesDrawsAcrossImagesWithinTextureSlots)
 {
     zen::rc::RenderConfig::GetInstance().rhiDevice.SetRayTracingDisabled(true);
 
-    rc::RenderDevice device(RHIAPIType::eVulkan, 2, GetParam());
+    UniquePtr<rc::RenderDevice> owner  = rc::CreateRenderDevice(2, GetParam());
+    rc::RenderDevice&           device = *owner;
 
     device.Init(nullptr);
 
@@ -227,8 +227,6 @@ TEST_P(UIRenderingNative, BatchesDrawsAcrossImagesWithinTextureSlots)
     renderer.Destroy();
 
     device.DestroyTexture(target);
-
-    rc::ShaderProgramManager::GetInstance().Destroy();
 
     device.Destroy();
 }

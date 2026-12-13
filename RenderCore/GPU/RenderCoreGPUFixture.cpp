@@ -1,4 +1,6 @@
 #include "RenderCoreGPUFixture.h"
+#include "Graphics/RenderCore/RenderingSettings.h"
+#include "ZenRender/Renderer/ShaderPrograms.h"
 
 namespace zen::test::rc_gpu
 {
@@ -6,12 +8,13 @@ namespace
 {
 struct SharedDeviceState
 {
-    RenderDevice*            device{nullptr};
-    VkDebugUtilsMessengerEXT messenger{VK_NULL_HANDLE};
-    VkInstance               instance{VK_NULL_HANDLE};
-    uint32_t                 mode{UINT32_MAX};
-    bool                     hardwareRT{true};
-    bool                     engineShadersBuilt{false};
+    UniquePtr<RenderDevice>   device;
+    UniquePtr<RendererServer> server;
+    VkDebugUtilsMessengerEXT  messenger{VK_NULL_HANDLE};
+    VkInstance                instance{VK_NULL_HANDLE};
+    uint32_t                  mode{UINT32_MAX};
+    bool                      hardwareRT{true};
+    bool                      engineShadersBuilt{false};
 };
 
 SharedDeviceState g_sharedState{};
@@ -48,9 +51,9 @@ void RegisterRayQueryCheckPrograms(RenderDevice* device)
 {
     if (device->GetGPUInfo().rayQuery.IsUsable())
     {
-        ShaderProgramManager::GetInstance().StoreProgram(
+        device->GetShaderProgramManager().StoreProgram(
             ZEN_NEW() ComputeFileSP(device, "RayQueryCheckSP", "VoxelGI/Calibration/ray_query_check.comp.spv"));
-        ShaderProgramManager::GetInstance().StoreProgram(
+        device->GetShaderProgramManager().StoreProgram(
             ZEN_NEW() ComputeFileSP(device, "SceneRayQueryCheckSP", "VoxelGI/Calibration/scene_ray_query_check.comp.spv"));
     }
     if (device->GetGPUInfo().rayTracing.IsUsable())
@@ -60,9 +63,9 @@ void RegisterRayQueryCheckPrograms(RenderDevice* device)
             {RHIShaderStage::eMiss, "VoxelGI/Calibration/scene_rt_check.rmiss.spv"},
             {RHIShaderStage::eClosestHit, "VoxelGI/Calibration/scene_rt_check.rchit.spv"},
             {RHIShaderStage::eAnyHit, "VoxelGI/Calibration/scene_rt_check.rahit.spv"}};
-        ShaderProgramManager::GetInstance().StoreProgram(ZEN_NEW() RayTracingFileSP(device, "SceneRTCheckSP", modules));
-        ShaderProgramManager::GetInstance().StoreProgram(ZEN_NEW()
-                                                             RayTracingFileSP(device, "SceneRTPlainCheckSP", modules, false));
+        device->GetShaderProgramManager().StoreProgram(ZEN_NEW() RayTracingFileSP(device, "SceneRTCheckSP", modules));
+        device->GetShaderProgramManager().StoreProgram(ZEN_NEW()
+                                                           RayTracingFileSP(device, "SceneRTPlainCheckSP", modules, false));
     }
 }
 } // namespace
@@ -86,29 +89,27 @@ RenderDevice* SharedGPUDevicePool::Acquire(uint32_t executionMode, bool hardware
 {
     RegisterShutdownEnvOnce();
 
-    if (g_sharedState.device != nullptr
-        && (g_sharedState.mode != executionMode || g_sharedState.hardwareRT != hardwareRayTracing))
+    if (g_sharedState.device && (g_sharedState.mode != executionMode || g_sharedState.hardwareRT != hardwareRayTracing))
     {
         Shutdown();
     }
 
-    if (g_sharedState.device == nullptr)
+    if (!g_sharedState.device)
     {
         zen::rc::RenderConfig::GetInstance().rhiDevice.SetExecutionCountersEnabled(true);
         zen::rc::RenderConfig::GetInstance().rhiDevice.SetValidationMode(RHIValidationMode::eRequired);
         zen::rc::RenderConfig::GetInstance().rhiDevice.SetGPUProfilerMarkers(true);
         zen::rc::RenderConfig::GetInstance().rhiDevice.SetRayTracingDisabled(!hardwareRayTracing);
 
-        RenderDevice* created = ZEN_NEW()
-            RenderDevice(RHIAPIType::eVulkan, 2, (executionMode & 1u) ? RHIExecutionMode::eThreaded : RHIExecutionMode::eInline,
-                         (executionMode & 2u) ? AsyncComputeMode::eAuto : AsyncComputeMode::eDisabled);
-        created->Init(nullptr);
+        g_sharedState.device =
+            CreateRenderDevice(2, (executionMode & 1u) ? RHIExecutionMode::eThreaded : RHIExecutionMode::eInline,
+                               (executionMode & 2u) ? AsyncComputeMode::eAuto : AsyncComputeMode::eDisabled);
+        g_sharedState.device->Init();
 
-        g_sharedState.device             = created;
         g_sharedState.mode               = executionMode;
         g_sharedState.hardwareRT         = hardwareRayTracing;
         g_sharedState.engineShadersBuilt = false;
-        g_sharedState.instance           = GetVulkanDeviceHandles(*GDynamicRHI).instance;
+        g_sharedState.instance           = GetVulkanDeviceHandles(g_sharedState.device->GetRHI()).instance;
 
         if (zen::rc::RenderConfig::GetInstance().rhiDevice.ValidationEnabled())
         {
@@ -122,36 +123,30 @@ RenderDevice* SharedGPUDevicePool::Acquire(uint32_t executionMode, bool hardware
 
         if (hardwareRayTracing)
         {
-            RegisterRayQueryCheckPrograms(created);
+            RegisterRayQueryCheckPrograms(g_sharedState.device.Get());
         }
     }
 
-    return g_sharedState.device;
+    return g_sharedState.device.Get();
 }
 
-void SharedGPUDevicePool::EnsureEngineShadersBuilt(RenderDevice* device)
+bool SharedGPUDevicePool::EnsureEngineShadersBuilt(RenderDevice* device)
 {
-    if (device != nullptr && !g_sharedState.engineShadersBuilt)
+    if (!g_sharedState.engineShadersBuilt)
     {
-        ShaderProgramManager::GetInstance().BuildShaderPrograms(device);
-        if (g_sharedState.hardwareRT)
-        {
-            RegisterRayQueryCheckPrograms(device);
-        }
-        g_sharedState.engineShadersBuilt = true;
+        g_sharedState.engineShadersBuilt = BuildShaderPrograms(*device, RenderConfig::GetInstance().hybridHitStream);
     }
+    return g_sharedState.engineShadersBuilt;
 }
 
-void SharedGPUDevicePool::EnsureRendererServer(RenderDevice* device)
+bool SharedGPUDevicePool::EnsureRendererServer(RenderDevice* device)
 {
-    if (device != nullptr)
+    const bool ready = EnsureEngineShadersBuilt(device);
+    if (ready && device->GetRendererServer() == nullptr)
     {
-        EnsureEngineShadersBuilt(device);
-        if (device->GetRendererServer() == nullptr)
-        {
-            device->InitializeRendererServer();
-        }
+        g_sharedState.server = MakeUnique<RendererServer>(*device, LoadRendererSettings(platform::ConfigLoader::GetInstance()));
     }
+    return ready;
 }
 
 void SharedGPUDevicePool::ResetBetweenTests(RenderDevice* device)
@@ -172,19 +167,17 @@ void SharedGPUDevicePool::ResetBetweenTests(RenderDevice* device)
 
 void SharedGPUDevicePool::Shutdown()
 {
-    if (g_sharedState.device != nullptr)
+    if (g_sharedState.device)
     {
         g_sharedState.device->FlushRHIThread();
         g_sharedState.device->WaitForIdle();
-        ShaderProgramManager::GetInstance().Destroy();
+        g_sharedState.server.Reset();
         if (g_sharedState.messenger != VK_NULL_HANDLE)
         {
             vkDestroyDebugUtilsMessengerEXT(g_sharedState.instance, g_sharedState.messenger, nullptr);
             g_sharedState.messenger = VK_NULL_HANDLE;
         }
-        g_sharedState.device->Destroy();
-        ZEN_DELETE(g_sharedState.device);
-        g_sharedState.device             = nullptr;
+        g_sharedState.device.Reset();
         g_sharedState.instance           = VK_NULL_HANDLE;
         g_sharedState.mode               = UINT32_MAX;
         g_sharedState.engineShadersBuilt = false;
@@ -205,6 +198,11 @@ void RayQueryIntegrationTest::TearDown()
     {
         device->FlushRHIThread();
         device->WaitForIdle();
+        if (textureManager)
+        {
+            textureManager->Destroy();
+            textureManager.Reset();
+        }
         for (RHIAccelerationStructure* structure : structures)
         {
             device->DeferReleaseResource(structure);
@@ -246,12 +244,12 @@ RHIBuffer* RayQueryIntegrationTest::Buffer(uint32_t                         size
 RHIAccelerationStructure* RayQueryIntegrationTest::Structure(const RHIAccelerationStructureBuildDesc&   desc,
                                                              std::span<RHIAccelerationStructure* const> references)
 {
-    const RHIAccelerationStructureBuildSizes sizes = GDynamicRHI->GetAccelerationStructureBuildSizes(desc);
+    const RHIAccelerationStructureBuildSizes sizes = device->GetRHI().GetAccelerationStructureBuildSizes(desc);
     RHIAccelerationStructureCreateInfo       info;
     info.type                        = desc.type;
     info.size                        = sizes.storageSize;
     info.referencedStructures        = references;
-    RHIAccelerationStructure* result = GDynamicRHI->CreateAccelerationStructure(info);
+    RHIAccelerationStructure* result = device->GetRHI().CreateAccelerationStructure(info);
     structures.push_back(result);
     return result;
 }
@@ -279,7 +277,7 @@ void RayQueryIntegrationTest::CheckQueryQueue(const RenderGraph& graph, uint32_t
 
 void RayQueryIntegrationTest::AllocateBuildScratch(RHIAccelerationStructureBuildInfo& build)
 {
-    const RHIAccelerationStructureBuildSizes sizes     = GDynamicRHI->GetAccelerationStructureBuildSizes(build.description);
+    const RHIAccelerationStructureBuildSizes sizes     = device->GetRHI().GetAccelerationStructureBuildSizes(build.description);
     const uint64_t                           alignment = device->GetGPUInfo().rayQuery.scratchAlignment;
     RHIFlags<RHIBufferUsageFlagBits>         usage;
     usage.SetFlags(RHIBufferUsageFlagBits::eDeviceAddress, RHIBufferUsageFlagBits::eStorageBuffer);
@@ -434,7 +432,7 @@ void RasterComputeGPUTest::SetUp()
     EXPECT_FALSE(device->GetGPUInfo().rayQuery.accelerationStructure);
     EXPECT_FALSE(device->GetGPUInfo().rayQuery.rayQuery);
     EXPECT_FALSE(device->GetGPUInfo().rayTracing.pipeline);
-    SharedGPUDevicePool::EnsureEngineShadersBuilt(device);
+    ASSERT_TRUE(SharedGPUDevicePool::EnsureEngineShadersBuilt(device));
 }
 
 void RasterComputeGPUTest::TearDown()

@@ -858,7 +858,7 @@ TEST_F(RenderCoreTest, ShaderRemovalBeforeCompilationFailsBeforeMaterialization)
 
     graph.End();
 
-    ShaderProgramManager::GetInstance().Destroy();
+    device->GetShaderProgramManager().Destroy();
 
     EXPECT_FALSE(device->ExecuteRenderGraph(graph));
 
@@ -1171,7 +1171,7 @@ TEST_F(RenderCoreTest, RejectedSubmissionKeepsStatePrivateAndDoesNotPublishExtra
 
 TEST_F(RenderCoreTest, RejectedUploadsRetainOwnedBytesAndRetryWithoutDuplicateCommands)
 {
-    StagingBufferManager manager(64, 64);
+    StagingBufferManager manager(*device, 64, 64);
 
     StagingUploadQueue queue(device, &manager);
 
@@ -1343,11 +1343,11 @@ TEST_F(RenderCoreTest, FatalSubmissionBlocksFurtherExecutionAndPreservesAccepted
 
     const uint32_t attempts     = rhi->submissionAttempts;
 
-    const RenderFrameSlot frame = GRenderFrameState.GetFrameSlot();
+    const RenderFrameSlot frame = device->GetFrameState().GetFrameSlot();
 
     device->NextFrame();
 
-    EXPECT_EQ(GRenderFrameState.GetFrameSlot(), frame);
+    EXPECT_EQ(device->GetFrameState().GetFrameSlot(), frame);
 
     ASSERT_TRUE(graph.Begin());
 
@@ -1382,7 +1382,7 @@ TEST_F(RenderCoreTest, FatalSubmissionBlocksFurtherExecutionAndPreservesAccepted
 
 TEST_F(RenderCoreTest, FailedTransferCompletionKeepsCancelledStagingInFlight)
 {
-    StagingBufferManager manager(64, 64);
+    StagingBufferManager manager(*device, 64, 64);
 
     StagingUploadQueue queue(device, &manager);
 
@@ -2098,7 +2098,7 @@ TEST_F(RenderCoreTest, LinearMipGenerationRejectsUnsupportedFormatsBeforeMateria
 
 TEST_F(RenderCoreTest, UnsupportedUploadCapabilitiesDoNotFlushEarlierPendingWork)
 {
-    StagingBufferManager manager(32, 32);
+    StagingBufferManager manager(*device, 32, 32);
 
     StagingUploadQueue queue(device, &manager);
 
@@ -2170,7 +2170,7 @@ TEST_F(RenderCoreTest, TextureStagingRebasingPreservesTexelAlignmentAndPayloadOf
 
             SCOPED_TRACE(payloadOffset);
 
-            StagingBufferManager manager(256, 256);
+            StagingBufferManager manager(*device, 256, 256);
 
             StagingUploadQueue queue(device, &manager);
 
@@ -2240,7 +2240,7 @@ TEST_F(RenderCoreTest, TextureStagingRebasingPreservesTexelAlignmentAndPayloadOf
 
 TEST_F(RenderCoreTest, TextureUploadsRejectTruncatedPayloadBeforeStaging)
 {
-    StagingBufferManager manager(1024, 1024);
+    StagingBufferManager manager(*device, 1024, 1024);
 
     StagingUploadQueue queue(device, &manager);
 
@@ -2295,7 +2295,7 @@ TEST_F(RenderCoreTest, TextureUploadsRejectTruncatedPayloadBeforeStaging)
 
 TEST_F(RenderCoreTest, InvalidTextureUploadDoesNotFlushOrChangeEarlierPendingUploads)
 {
-    StagingBufferManager manager(32, 32);
+    StagingBufferManager manager(*device, 32, 32);
 
     StagingUploadQueue queue(device, &manager);
 
@@ -2364,7 +2364,7 @@ TEST_F(RenderCoreTest, TextureUploadPayloadBoundsIncludeOffsetsMipsLayersAndDept
     {
         SCOPED_TRACE(scenario);
 
-        StagingBufferManager manager(1024, 1024);
+        StagingBufferManager manager(*device, 1024, 1024);
 
         StagingUploadQueue queue(device, &manager);
 
@@ -2474,7 +2474,7 @@ TEST_F(RenderCoreTest, TextureUploadPayloadBoundsIncludeOffsetsMipsLayersAndDept
 
 TEST_F(RenderCoreTest, TextureUploadsRejectMalformedRegionsBeforeStaging)
 {
-    StagingBufferManager manager(1024, 1024);
+    StagingBufferManager manager(*device, 1024, 1024);
 
     StagingUploadQueue queue(device, &manager);
 
@@ -2538,7 +2538,7 @@ TEST_F(RenderCoreTest, TextureUploadsCopyRegionsAndGenerateEachMip)
 {
     device->GetRDGMetrics().SetSink({});
 
-    StagingBufferManager manager(32, 512);
+    StagingBufferManager manager(*device, 32, 512);
 
     StagingUploadQueue queue(device, &manager);
 
@@ -3097,7 +3097,7 @@ TEST_F(RenderCoreTest, CompiledPassKeepsEvictedPipelineAliveUntilGraphReset)
     const uint64_t id     = pipeline->GetStableId();
 
     // A directly supplied RHI shader is independent of engine name replacement.
-    ShaderProgramManager::GetInstance().Destroy();
+    device->GetShaderProgramManager().Destroy();
 
     RHIRenderingLayout layout{};
 
@@ -3158,7 +3158,7 @@ TEST_F(RenderCoreTest, InternedNamesSurviveCallerStorageAndGraphReset)
 
     shaderText.assign("changed_shader");
 
-    EXPECT_EQ(ShaderProgramManager::GetInstance().RequestShaderProgram("interned_shader"), program);
+    EXPECT_EQ(device->GetShaderProgramManager().RequestShaderProgram("interned_shader"), program);
 
     EXPECT_EQ(program->GetName(), shaderName);
 

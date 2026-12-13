@@ -14,7 +14,7 @@ from common import (
 )
 from masks import build_specimen_masks
 from metrics import LUMA_WEIGHTS
-from Playgrounds.generators.gltf_util import make_light_entry
+from Playgrounds.Generators.gltf_util import make_light_entry
 from reference import _node_matrix, load_gltf_primitives
 
 

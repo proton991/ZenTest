@@ -1,4 +1,4 @@
-#include "Graphics/RenderCore/V2/RenderConfig.h"
+#include "Graphics/RenderCore/RenderConfig.h"
 #include "Platform/FileSystem.h"
 #include "ZenRHI/RHICommandListExecutor.h"
 #include "ZenRHI/TestSupport/Validation.h"

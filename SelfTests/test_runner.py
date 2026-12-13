@@ -360,7 +360,7 @@ class RunnerSelfTests(unittest.TestCase):
 
     def test_exception_scan_ignores_build_folders_and_catches_owned_throws(self) -> None:
         from unittest.mock import patch
-        tools_dir = Path(__file__).resolve().parents[2] / 'tools'
+        tools_dir = Path(__file__).resolve().parents[2] / 'Tools'
         if str(tools_dir) not in sys.path:
             sys.path.insert(0, str(tools_dir))
         import check_no_exceptions

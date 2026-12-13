@@ -24,7 +24,7 @@ from common import (
     write_json,
 )
 from perf import run_profile_benchmark
-from Playgrounds.generators.gltf_util import (
+from Playgrounds.Generators.gltf_util import (
     GltfBuilder,
     box_mesh,
     cylinder_mesh,

@@ -24,7 +24,7 @@ TEST_P(FrameBufferRingTest, StableSlotsPreserveSparseEditsAndInvalidateOverwritt
 {
     FrameBufferRing          ring;
     std::array<uint32_t, 64> data{};
-    const uint32_t           slots = GRenderFrameState.GetNumFramesInFlight();
+    const uint32_t           slots = device->GetFrameState().GetNumFramesInFlight();
     RHIBuffer*               buffers[4]{};
     uint64_t                 generations[4]{};
     uint32_t                 warmedCreations = 0;
@@ -42,7 +42,7 @@ TEST_P(FrameBufferRingTest, StableSlotsPreserveSparseEditsAndInvalidateOverwritt
             data[13] = 900;
             ring.MarkDirty(13 * sizeof(uint32_t), sizeof(uint32_t));
         }
-        const uint32_t slot  = ToIndex(GRenderFrameState.GetFrameSlot());
+        const uint32_t slot  = ToIndex(device->GetFrameState().GetFrameSlot());
         const uint64_t bytes = device->GetStagedUploadBytes();
         ASSERT_TRUE(ring.Update(*device, data.data(), sizeof(data), "ring_test"));
         FlushUploads();
@@ -93,7 +93,7 @@ TEST_P(FrameBufferRingTest, GrowthFailureKeepsOldGenerationAndRetryPublishesComp
     FlushUploads();
     EXPECT_NE(ring.GetBuffer(), original);
     // The grown copy goes to the next slot, so the original keeps its generation unless it is the only slot.
-    EXPECT_EQ(ring.ContainsGeneration(original, generation), GRenderFrameState.GetNumFramesInFlight() > 1);
+    EXPECT_EQ(ring.ContainsGeneration(original, generation), device->GetFrameState().GetNumFramesInFlight() > 1);
     EXPECT_EQ(std::memcmp(static_cast<TestBuffer*>(ring.GetBuffer())->bytes.data(), data.data(), sizeof(data)), 0);
     ring.Destroy(*device);
 }
@@ -107,7 +107,7 @@ TEST_P(FrameBufferRingTest, UpdateAfterIdleFramesKeepsNewestGeneration)
     RHIBuffer*     newest     = ring.GetBuffer();
     const uint64_t generation = ring.GetGeneration();
     // Return to the frame slot that wrote the newest generation without editing it.
-    for (uint32_t frame = 0; frame < GRenderFrameState.GetNumFramesInFlight(); ++frame)
+    for (uint32_t frame = 0; frame < device->GetFrameState().GetNumFramesInFlight(); ++frame)
     {
         device->NextFrame();
     }
@@ -116,7 +116,7 @@ TEST_P(FrameBufferRingTest, UpdateAfterIdleFramesKeepsNewestGeneration)
     ASSERT_TRUE(ring.Update(*device, data.data(), sizeof(data), "idle_ring"));
     FlushUploads();
     EXPECT_NE(ring.GetGeneration(), generation);
-    EXPECT_EQ(ring.ContainsGeneration(newest, generation), GRenderFrameState.GetNumFramesInFlight() > 1);
+    EXPECT_EQ(ring.ContainsGeneration(newest, generation), device->GetFrameState().GetNumFramesInFlight() > 1);
     ring.Destroy(*device);
 }
 

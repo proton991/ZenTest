@@ -1,5 +1,5 @@
 #include "RenderCoreUnitFixture.h"
-#include "Graphics/RenderCore/V2/Features/ShadowFeature.h"
+#include "ZenRender/Features/ShadowFeature.h"
 #include "ZenRHI/TestSupport/RHIMessageWindow.h"
 #include "AssetLib/SurfaceGeometry.h"
 
@@ -72,7 +72,7 @@ TEST_F(RenderCoreTest, ProductionShaderReinitializationAndDestructionAreIdempote
 {
     ShaderProgram* program = CreateTestShaderProgram(device, "reinit");
 
-    std::vector<uint64_t> ids;
+    HeapVector<uint64_t> ids;
 
     for (uint32_t i = 0; i < 3; ++i)
     {
@@ -80,13 +80,24 @@ TEST_F(RenderCoreTest, ProductionShaderReinitializationAndDestructionAreIdempote
 
         ASSERT_TRUE(program->Init());
 
-        EXPECT_EQ(program->GetStorageBufferSRDs().size(), 3u);
-
-        EXPECT_EQ(program->GetSampledTextureSRDs().size(), 3u);
-
-        EXPECT_EQ(program->GetStorageImageSRDs().size(), 2u);
-
-        EXPECT_NE(program->GetShaderResourceDescriptor("buffer"), nullptr);
+        const RHIShader* shader = program->GetShader();
+        ASSERT_NE(shader, nullptr);
+        const RHIShaderResourceDescriptorTable& sets = *shader->GetSRDTable();
+        ASSERT_EQ(sets.size(), 1u);
+        uint32_t buffers = 0;
+        uint32_t sampled = 0;
+        uint32_t images  = 0;
+        for (const RHIShaderResourceDescriptor& resource : sets.front())
+        {
+            EXPECT_EQ(shader->GetSRDByName(resource.name), &resource);
+            buffers += resource.type == RHIShaderResourceType::eStorageBuffer;
+            sampled +=
+                resource.type == RHIShaderResourceType::eSamplerWithTexture || resource.type == RHIShaderResourceType::eTexture;
+            images += resource.type == RHIShaderResourceType::eImage;
+        }
+        EXPECT_EQ(buffers, 3u);
+        EXPECT_EQ(sampled, 3u);
+        EXPECT_EQ(images, 2u);
     }
 
     ids.push_back(program->GetShader()->GetStableId());
@@ -99,11 +110,11 @@ TEST_F(RenderCoreTest, ProductionShaderReinitializationAndDestructionAreIdempote
 
     rhi->failShaderCreation = false;
 
-    ShaderProgramManager::GetInstance().Destroy();
+    device->GetShaderProgramManager().Destroy();
 
-    ShaderProgramManager::GetInstance().Destroy();
+    device->GetShaderProgramManager().Destroy();
 
-    EXPECT_EQ(ShaderProgramManager::GetInstance().RequestShaderProgram("reinit"), nullptr);
+    EXPECT_EQ(device->GetShaderProgramManager().RequestShaderProgram("reinit"), nullptr);
 
     device->CollectCompletedResources();
 
@@ -125,7 +136,7 @@ TEST_F(RenderCoreTest, ProductionTextureCacheSeparatesMipPolicyAndRetiresEveryIn
 
     textureFiles["test_texture.png"] = input;
 
-    StagingBufferManager staging(1024, 4096);
+    StagingBufferManager staging(*device, 1024, 4096);
 
     StagingUploadQueue uploads(device, &staging);
 
@@ -187,7 +198,7 @@ TEST_F(RenderCoreTest, ProductionSceneTexturesPreserveFormatsMipsAndDistinctOwne
         scene.AddComponent(std::move(texture));
     }
 
-    StagingBufferManager staging(1024, 4096);
+    StagingBufferManager staging(*device, 1024, 4096);
 
     StagingUploadQueue uploads(device, &staging);
 
@@ -259,7 +270,7 @@ TEST_F(RenderCoreTest, SharedOrdinaryImagesReuseStorageWithoutSharingColorDepend
         texture->pixels                  = pixels;
         scene.AddComponent(std::move(texture));
     }
-    StagingBufferManager        staging(1024, 4096);
+    StagingBufferManager        staging(*device, 1024, 4096);
     StagingUploadQueue          uploads(device, &staging);
     TextureManager              textures(device, &uploads);
     HeapVector<RHITextureView*> views;
@@ -332,7 +343,7 @@ TEST_F(RenderCoreTest, DeferredImagesResolveOncePerImageAndBecomeMutableOnlyForM
         texture->pixels                  = index == 1 ? other : descriptor;
         scene.AddComponent(std::move(texture));
     }
-    StagingBufferManager        staging(1024, 4096);
+    StagingBufferManager        staging(*device, 1024, 4096);
     StagingUploadQueue          uploads(device, &staging);
     TextureManager              textures(device, &uploads);
     HeapVector<RHITextureView*> views;
@@ -372,7 +383,7 @@ TEST_F(RenderCoreEnvironmentTest, EnvironmentReplacementRetainsAndRetiresAllOutp
 
     ASSERT_TRUE(gli::save(cube, file.string()));
 
-    StagingBufferManager staging(1024, 4096);
+    StagingBufferManager staging(*device, 1024, 4096);
 
     StagingUploadQueue uploads(device, &staging);
 
@@ -433,7 +444,7 @@ TEST_F(RenderCoreEnvironmentTest, SingleMipEnvironmentBuildsFullSkyboxMipChain)
     face0[4 * 12 + 1] = 0x4e40u;
     ASSERT_TRUE(gli::save(cube, file.string()));
 
-    StagingBufferManager staging(2048, 4096);
+    StagingBufferManager staging(*device, 2048, 4096);
     StagingUploadQueue   uploads(device, &staging);
     StagingAllocation    probe;
     ASSERT_EQ(staging.Allocate(16, 16, &probe), StagingFlushAction::eNone);
@@ -1083,7 +1094,7 @@ TEST_F(RenderCoreTest, RenderersRebuildCurrentBindingsTargetsAndSnapshotDrawData
 
         ASSERT_EQ(context.pushConstants.size(), 1u + (frame < 2 ? 6 * (7 + 10) : 0));
 
-        GBufferSP::PushConstantsData constants{};
+        GBufferDrawConstants constants{};
 
         const std::pair<size_t, size_t> pushIndexResult = context.renderingCommandOffsets[offscreenIndex];
 

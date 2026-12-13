@@ -38,7 +38,7 @@ from metrics import (
     evaluate_temporal_stability,
 )
 from playground_base import _load_or_rasterize_node_ids, evaluate_capture_against_oracle
-from Playgrounds.generators.gltf_util import GltfBuilder, box_mesh, make_light_entry, quad_mesh, to_normalized
+from Playgrounds.Generators.gltf_util import GltfBuilder, box_mesh, make_light_entry, quad_mesh, to_normalized
 from reference import get_or_build_reference, load_gltf_primitives
 from Playgrounds.PG06_DynamicTemporal.wall_flicker import POSES, run_wall_flicker
 

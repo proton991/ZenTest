@@ -34,7 +34,7 @@ TEST_P(AsyncUploadTest, UploadStaysInFlightAndOnlyItsConsumerWaits)
 {
     TestBuffer*                   uploaded  = Buffer();
     TestBuffer*                   unrelated = Buffer();
-    StagingBufferManager          staging(64, 128);
+    StagingBufferManager          staging(*device, 64, 128);
     StagingUploadQueue            uploads(device, &staging);
     const std::array<uint8_t, 64> bytes{};
     uploads.EnqueueBuffer(uploaded, 0, bytes.size(), bytes.data());
@@ -112,7 +112,7 @@ TEST_P(AsyncUploadTest, RejectedConsumerPreservesUploadDependencyForRetry)
 TEST_P(AsyncUploadTest, StagingAllocationCannotBeReusedBeforeTransferCompletion)
 {
     TestBuffer*                   buffer = Buffer();
-    StagingBufferManager          staging(64, 64);
+    StagingBufferManager          staging(*device, 64, 64);
     StagingUploadQueue            uploads(device, &staging);
     const std::array<uint8_t, 64> bytes{};
     uploads.EnqueueBuffer(buffer, 0, bytes.size(), bytes.data());
@@ -121,7 +121,7 @@ TEST_P(AsyncUploadTest, StagingAllocationCannotBeReusedBeforeTransferCompletion)
     uploads.ReclaimResources();
     StagingAllocation allocation;
     EXPECT_NE(staging.Allocate(64, 4, &allocation), StagingFlushAction::eNone);
-    ASSERT_TRUE(GDynamicRHI->WaitForCompletion(RHICommandContextType::eTransfer, rhi->submitted[2]));
+    ASSERT_TRUE(device->GetRHI().WaitForCompletion(RHICommandContextType::eTransfer, rhi->submitted[2]));
     uploads.ReclaimResources();
     ASSERT_EQ(staging.Allocate(64, 4, &allocation), StagingFlushAction::eNone);
     staging.Release(allocation, {});
@@ -136,7 +136,7 @@ TEST_P(AsyncUploadTest, MipmapUploadKeepsGraphicsFallbackWithoutCompletionWait)
     input.width = input.height = 2;
     input.data.resize(16, 81);
     textureFiles["async_mips.png"] = input;
-    StagingBufferManager staging(1024, 4096);
+    StagingBufferManager staging(*device, 1024, 4096);
     StagingUploadQueue   uploads(device, &staging);
     TextureManager       textures(device, &uploads);
     RHITexture*          texture = textures.LoadTexture2D("async_mips.png", true);
@@ -155,7 +155,7 @@ TEST_P(AsyncUploadTest, MipmapUploadKeepsGraphicsFallbackWithoutCompletionWait)
 
 TEST_P(AsyncUploadTest, RecordedDependenciesSurviveDetachAndRollback)
 {
-    RHICommandListPtr commands(RHICommandList::Create(GDynamicRHI->GetCommandContext(RHICommandContextType::eGraphics)));
+    RHICommandListPtr commands(RHICommandList::Create(device->GetRHI().GetCommandContext(RHICommandContextType::eGraphics)));
     commands->AddSubmissionDependency({RHICommandContextType::eTransfer, 2});
     const RHICommandList::CommandCheckpoint checkpoint = commands->GetCommandCheckpoint();
     commands->AddSubmissionDependency({RHICommandContextType::eTransfer, 5});
@@ -171,7 +171,7 @@ TEST_P(AsyncUploadTest, RecordedDependenciesSurviveDetachAndRollback)
 TEST_P(AsyncUploadTest, RecordingGraphLeavesSubmissionDependenciesToRenderDevice)
 {
     TestBuffer*                   uploaded = Buffer();
-    StagingBufferManager          staging(64, 128);
+    StagingBufferManager          staging(*device, 64, 128);
     StagingUploadQueue            uploads(device, &staging);
     const std::array<uint8_t, 64> bytes{};
     uploads.EnqueueBuffer(uploaded, 0, bytes.size(), bytes.data());
@@ -188,7 +188,7 @@ TEST_P(AsyncUploadTest, RecordingGraphLeavesSubmissionDependenciesToRenderDevice
     ASSERT_TRUE(graph.End());
     RDGExecutor recorder(&device->GetRDGContext());
     recorder.GetResourceStateTracker() = RDGSubmissionTestAccess::Tracker(*device);
-    RHICommandListPtr commands(RHICommandList::Create(GDynamicRHI->GetCommandContext(RHICommandContextType::eGraphics)));
+    RHICommandListPtr commands(RHICommandList::Create(device->GetRHI().GetCommandContext(RHICommandContextType::eGraphics)));
     ASSERT_TRUE(recorder.Execute(&graph, commands.get()));
     EXPECT_TRUE(commands->GetSubmissionDependencies().empty());
     EXPECT_EQ(rhi->submissionAttempts, attempts);

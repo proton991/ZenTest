@@ -198,7 +198,7 @@ protected:
         sg::Scene source;
         ASSERT_NO_FATAL_FAILURE(BuildNormalSamplingScene(source));
         HeapVector<RHITextureView*> views;
-        device->LoadSceneTextures(&source, views);
+        textures->LoadSceneTextures(&source, views);
         ASSERT_EQ(views.size(), std::size(NormalSamplingFixtures) * 2);
         for (uint32_t index = 0; index < views.size(); ++index)
         {
@@ -220,8 +220,8 @@ protected:
             std::filesystem::relative(std::filesystem::path(RDG_REFLECTION_TEST_PATH) / "scene_normal_sampling.comp.spv",
                                       SPV_SHADER_PATH)
                 .generic_string();
-        ShaderProgram* program = ZEN_NEW() ComputeFileSP(device, "NormalSamplingSP", shader);
-        ShaderProgramManager::GetInstance().StoreProgram(program);
+        ShaderProgram* program = ZEN_NEW() ComputeFileSP(device.Get(), "NormalSamplingSP", shader);
+        device->GetShaderProgramManager().StoreProgram(program);
         ASSERT_NE(program->GetShader(), nullptr);
         HeapVector<NormalSamplingQuery> queries;
         HeapVector<NormalSamplingGroup> groups;

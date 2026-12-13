@@ -1,7 +1,7 @@
 TEST_F(RenderCoreTest, StagingStatisticsTrackPaddingRetirementAndPoolReuse)
 {
     rhi->bufferAllocationPadding = 8;
-    StagingBufferManager manager(32, 64);
+    StagingBufferManager manager(*device, 32, 64);
     StagingAllocation    first, second, oversized, blocked;
     ASSERT_EQ(manager.Allocate(3, 1, &first), StagingFlushAction::eNone);
     ASSERT_EQ(manager.Allocate(5, 16, &second), StagingFlushAction::eNone);
@@ -51,7 +51,7 @@ TEST_F(RenderCoreTest, StagingStatisticsTrackPaddingRetirementAndPoolReuse)
 
 TEST_F(RenderCoreTest, StagingStatisticsSeparateAllocationFailureAndUnavailableNativeSizes)
 {
-    StagingBufferManager manager(16, 16);
+    StagingBufferManager manager(*device, 16, 16);
     StagingAllocation    allocation;
     rhi->failBufferCreationAt = rhi->bufferCreations + 1;
     EXPECT_EQ(manager.Allocate(4, 1, &allocation), StagingFlushAction::eFailed);
@@ -73,7 +73,7 @@ TEST_F(RenderCoreTest, StagingStatisticsSeparateAllocationFailureAndUnavailableN
 TEST_F(RenderCoreTest, StagingStatisticsKeepFailedWaitOccupancyUntilConfirmedCompletion)
 {
     rhi->bufferAllocationPadding = 0;
-    StagingBufferManager manager(16, 16);
+    StagingBufferManager manager(*device, 16, 16);
     StagingAllocation    allocation;
     ASSERT_EQ(manager.Allocate(16, 1, &allocation), StagingFlushAction::eNone);
     manager.Release(allocation, {{{1, 0, 1}}});

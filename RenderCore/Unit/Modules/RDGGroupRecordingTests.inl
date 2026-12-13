@@ -21,7 +21,7 @@ struct RecordedGroupLists
     {
         for (RHICommandList* list : lists)
         {
-            GDynamicRHI->GetRuntime().thread.Invoke(&RHICommandList::Execute, list);
+            device.GetRHI().GetRuntime().thread.Invoke(&RHICommandList::Execute, list);
         }
     }
 };

@@ -119,7 +119,7 @@ TEST(RHIWindowThreadingTest, SentResizesDeferAndCoalesceCallbacksUntilWindowUpda
 #endif
 
 #include "ZenRHI/RHICommandListExecutor.h"
-#include "Graphics/RenderCore/V2/RenderConfig.h"
+#include "Graphics/RenderCore/RenderConfig.h"
 #include "ZenRHI/TestSupport/ScopedVulkanCall.h"
 #include <volk.h>
 #include "Platform/NativeWindow.h"

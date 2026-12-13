@@ -1074,7 +1074,7 @@ TEST_F(RenderCoreTest, ChunkedBufferUploadsTrackCoverageAcrossFlushes)
 {
     CreateTestShaderProgram(device, "intent");
 
-    StagingBufferManager staging(16, 16);
+    StagingBufferManager staging(*device, 16, 16);
 
     StagingUploadQueue uploads(device, &staging);
 
@@ -1844,7 +1844,7 @@ TEST_F(RenderCoreTest, ResourceValuesRejectDestroyedGraphAtSameAddress)
 
 TEST_F(RenderCoreTest, StagingBlocksWaitForBothQueuesAndUnsubmittedAllocations)
 {
-    StagingBufferManager manager(16, 16);
+    StagingBufferManager manager(*device, 16, 16);
 
     StagingAllocation first, second;
 
@@ -1879,7 +1879,7 @@ TEST_F(RenderCoreTest, StagingBlocksWaitForBothQueuesAndUnsubmittedAllocations)
 
 TEST_F(RenderCoreTest, StagingHandlesOversizeRequests)
 {
-    StagingBufferManager manager(16, 32);
+    StagingBufferManager manager(*device, 16, 32);
 
     StagingAllocation allocation;
 
@@ -1894,9 +1894,9 @@ TEST_F(RenderCoreTest, StagingHandlesOversizeRequests)
 
 TEST_F(RenderCoreTest, StagingReleaseStopsInvalidAllocationsAndPreservesReuse)
 {
-    StagingBufferManager manager(16, 16);
+    StagingBufferManager manager(*device, 16, 16);
 
-    StagingBufferManager other(16, 16);
+    StagingBufferManager other(*device, 16, 16);
 
     StagingAllocation allocation, foreign;
 
@@ -1947,7 +1947,7 @@ TEST_F(RenderCoreTest, StagingReleaseStopsInvalidAllocationsAndPreservesReuse)
 
 TEST_F(RenderCoreTest, UploadsSnapshotInputAndFlushUnderPoolPressure)
 {
-    StagingBufferManager manager(16, 16);
+    StagingBufferManager manager(*device, 16, 16);
 
     StagingUploadQueue queue(device, &manager);
 
@@ -1970,7 +1970,7 @@ TEST_F(RenderCoreTest, UploadsSnapshotInputAndFlushUnderPoolPressure)
 
     queue.Flush();
 
-    EXPECT_FALSE(queue.HashPending());
+    EXPECT_FALSE(queue.HasPending());
 
     EXPECT_EQ(std::vector<uint8_t>(buffer->bytes.begin() + 4, buffer->bytes.begin() + 44), expected);
 
@@ -1995,7 +1995,7 @@ TEST_F(RenderCoreTest, RejectedUploadDestroyReleasesEveryChunkAndTextureOwner)
 
     device->NextFrame();
 
-    StagingBufferManager manager(16, 80);
+    StagingBufferManager manager(*device, 16, 80);
 
     StagingUploadQueue queue(device, &manager);
 
@@ -2083,7 +2083,7 @@ TEST_F(RenderCoreTest, RejectedUploadDestroyReleasesEveryChunkAndTextureOwner)
 
 TEST_F(RenderCoreTest, CancelledUploadsPreserveSharedStagingUsersAndBothCompletionGates)
 {
-    StagingBufferManager manager(64, 64);
+    StagingBufferManager manager(*device, 64, 64);
 
     StagingAllocation submitted, unrelated;
 
@@ -2201,7 +2201,7 @@ TEST_F(RenderCoreTest, FailedUploadFlushRetainsSnapshotsForRetryAndDestroyStillF
 
     device->NextFrame();
 
-    StagingBufferManager manager(512, 512);
+    StagingBufferManager manager(*device, 512, 512);
 
     StagingUploadQueue queue(device, &manager);
 
@@ -2262,7 +2262,7 @@ TEST_F(RenderCoreTest, FailedUploadFlushRetainsSnapshotsForRetryAndDestroyStillF
     // Shared native queues still have independent logical completion serials.
     EXPECT_GT(buffer->GetRefCount(), 1u);
 
-    ASSERT_TRUE(GDynamicRHI->WaitForCompletion(RHICommandContextType::eTransfer, rhi->submitted[2]));
+    ASSERT_TRUE(device->GetRHI().WaitForCompletion(RHICommandContextType::eTransfer, rhi->submitted[2]));
 
     queue.ReclaimResources();
 
@@ -2320,7 +2320,7 @@ TEST_F(RenderCoreTest, MetricsRecognizeHostWrittenStagingUploads)
 
     metrics.SetSink({});
 
-    StagingBufferManager manager(8, 16);
+    StagingBufferManager manager(*device, 8, 16);
 
     StagingUploadQueue queue(device, &manager);
 

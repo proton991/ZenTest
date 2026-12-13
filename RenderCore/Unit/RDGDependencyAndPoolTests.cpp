@@ -3980,11 +3980,11 @@ TEST_P(RDGPoolFrameCountTest, FailedFrameWaitDoesNotBeginOrRetireTheSlot)
 
     rhi->failSubmissionWait     = false;
 
-    const RenderFrameSlot frame = GRenderFrameState.GetFrameSlot();
+    const RenderFrameSlot frame = device->GetFrameState().GetFrameSlot();
 
     device->NextFrame();
 
-    EXPECT_EQ(GRenderFrameState.GetFrameSlot(), frame);
+    EXPECT_EQ(device->GetFrameState().GetFrameSlot(), frame);
 
     EXPECT_EQ(rhi->frameBegins, GetParam() + 1);
 
@@ -3995,7 +3995,7 @@ TEST_P(RDGPoolFrameCountTest, FailedFrameWaitDoesNotBeginOrRetireTheSlot)
 
 TEST_F(RenderCoreTest, StagingWaitsForItsOwnBlocksAndKeepsUnsubmittedAllocations)
 {
-    StagingBufferManager manager(16, 32);
+    StagingBufferManager manager(*device, 16, 32);
 
     StagingAllocation submitted, unsubmitted, reuse;
 
@@ -4030,7 +4030,7 @@ TEST_F(RenderCoreTest, StagingWaitsForItsOwnBlocksAndKeepsUnsubmittedAllocations
 
 TEST_F(RenderCoreTest, FailedStagingWaitDoesNotReuseTheBlock)
 {
-    StagingBufferManager manager(16, 16);
+    StagingBufferManager manager(*device, 16, 16);
 
     StagingAllocation allocation, blocked;
 
@@ -4067,7 +4067,7 @@ TEST_F(RenderCoreTest, SharedQueueUploadPressureWaitsWithoutIdlingTheDevice)
 
     InitializeDevice(nullptr, 2, RHIExecutionMode::eInline, AsyncComputeMode::eDisabled, {false, false, {0, 1, 0}});
 
-    StagingBufferManager manager(16, 16);
+    StagingBufferManager manager(*device, 16, 16);
 
     StagingUploadQueue queue(device, &manager);
 

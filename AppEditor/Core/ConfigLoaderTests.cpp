@@ -1,6 +1,6 @@
-#include "Math/Math.h"
+#include "ZenRender/Scene/Math.h"
 #include "Platform/ConfigLoader.h"
-#include "Graphics/RenderCore/V2/RenderConfig.h"
+#include "Graphics/RenderCore/RenderConfig.h"
 #include <gtest/gtest.h>
 #include <sstream>
 #include <limits>
@@ -295,7 +295,7 @@ TEST(ConfigLoaderTests, VoxelDispatchCoversWholeVolumesAndSmallMips)
     }
 }
 } // namespace
-#include "Graphics/RenderCore/V2/SceneLighting.h"
+#include "Graphics/RenderCore/SceneLighting.h"
 
 TEST(SceneLightingTests, DefaultsExplicitZeroAndMalformedLights)
 {

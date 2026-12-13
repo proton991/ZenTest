@@ -101,7 +101,7 @@ TEST_P(RDGScheduleTest, QueueOrderStartsForksAndDefersJoinsWithoutChangingVersio
 {
     for (AsyncComputeMode policy : {AsyncComputeMode::eAuto, AsyncComputeMode::eDisabled})
     {
-        ASSERT_TRUE(device->SetAsyncComputeMode(policy));
+        ASSERT_TRUE(device->SetAsyncCompute(policy == AsyncComputeMode::eAuto));
 
         RenderGraph graph(device->GetRDGContext(), "queue_aware_fork_join");
 
@@ -649,7 +649,7 @@ TEST_P(RDGScheduleTest, ResourceUsedByBothQueuesCannotDonateStorageAfterItsLastU
     {
         for (AsyncComputeMode policy : {AsyncComputeMode::eAuto, AsyncComputeMode::eDisabled})
         {
-            ASSERT_TRUE(device->SetAsyncComputeMode(policy));
+            ASSERT_TRUE(device->SetAsyncCompute(policy == AsyncComputeMode::eAuto));
 
             RenderGraph graph(device->GetRDGContext(), "cross_queue_reuse_exclusion");
 

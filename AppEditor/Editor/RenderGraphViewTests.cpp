@@ -1,10 +1,12 @@
 #include "Editor/ImGui/RenderGraphView.h"
 #include "Editor/ImGui/EditorTheme.h"
+#include "Editor/ImGui/FeatureGraphView.h"
 #include "RenderGraphDrawing.h"
 #include "imgui_internal.h"
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdio>
+#include <sstream>
 
 namespace zen::editor
 {
@@ -86,7 +88,7 @@ protected:
         state.CompleteCapture(true, {}, "GI -> GI", {});
     }
 
-    void Draw(ImVec2 display = ImVec2(900, 600), uint32_t frames = 1)
+    void Draw(ImVec2 display = ImVec2(900, 600), uint32_t frames = 1, FeatureGraphView* features = nullptr)
     {
         ImGui::GetIO().DisplaySize = display;
         for (uint32_t frame = 0; frame < frames; ++frame)
@@ -95,13 +97,24 @@ protected:
             ImGui::SetNextWindowPos(ImVec2(0, 0));
             ImGui::SetNextWindowSize(display);
             ImGui::Begin("Graph interaction test", nullptr, ImGuiWindowFlags_NoDecoration);
-            const ImGuiID canvasId = ImGui::GetID("GraphCanvas");
-            view.Draw(state);
+            const ImGuiID canvasId = ImGui::GetID(features ? "FeatureCanvas" : "GraphCanvas");
+            if (features)
+            {
+                features->Draw(state.GetSnapshot());
+            }
+            else
+            {
+                view.Draw(state);
+            }
             for (const ImGuiWindow* child : ImGui::GetCurrentWindow()->DC.ChildWindows)
             {
                 if (child->ChildId == canvasId)
                 {
                     canvasOrigin = child->DC.CursorStartPos;
+                    if (features)
+                    {
+                        canvasOrigin.y += ImGui::GetFrameHeightWithSpacing();
+                    }
                 }
             }
             ImGui::End();
@@ -114,6 +127,66 @@ protected:
     ImVec2                  canvasOrigin;
 };
 } // namespace
+
+TEST_F(GraphViewTest, NestedPassNavigationUsesTheFeaturePathAndViewInsteadOfTheDisplayLabel)
+{
+    rc::RDGDebugSnapshot capture = MakeLayoutGraph();
+    for (rc::RDGDebugPass& pass : capture.passes)
+    {
+        pass.instanceLabel   = "Shared label";
+        pass.view            = pass.id == 2 ? 42 : 17;
+        pass.featureInstance = pass.id == 0 ? "Outer2/Light" : pass.id == 3 ? "Unrelated" : "Outer/Light";
+    }
+    Publish(capture);
+    view.RequestFeature("Outer");
+    Draw(ImVec2(1100, 720), 20);
+    EXPECT_EQ(view.GetSelectedPass(), 1);
+    std::ostringstream report;
+    view.WritePassReport(report, state);
+    EXPECT_NE(report.str().find("displayed 3 total 4"), std::string::npos);
+    EXPECT_NE(report.str().find("42 \"Outer/Light\""), std::string::npos);
+    capture.passes[1].view            = 42;
+    capture.passes[2].view            = 17;
+    capture.passes[2].featureInstance = "Outer/Different";
+    Publish(capture);
+    Draw();
+    EXPECT_EQ(view.GetSelectedPass(), -1);
+    view.RequestFeature("Outer/Different");
+    Draw();
+    EXPECT_EQ(view.GetSelectedPass(), 2);
+}
+
+TEST_F(GraphViewTest, DraggingAnOutputWiresTheDraftAndRightClickDisconnectsIt)
+{
+    FeatureGraphView      features;
+    FeatureGraphDocument& draft = features.document;
+    ASSERT_TRUE(draft.New(true));
+    draft.Add("Workspace", 270, 0);
+    draft.Add("Presentation", 570, 0);
+    draft.graph.results = {{"Presentation", "color"}};
+    draft.Layout().zoom = 1;
+    const ImVec2 display(1600, 760);
+    Draw(display, 2, &features);
+    // At 100% the first output on Workspace and second input on Presentation
+    // are both color. The two nodes share no pre-existing color connection.
+    const ImVec2 origin(canvasOrigin.x + draft.Layout().x, canvasOrigin.y + draft.Layout().y);
+    ImGuiIO&     io = ImGui::GetIO();
+    io.AddMousePosEvent(origin.x + 510, origin.y + 58);
+    Draw(display, 1, &features);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    Draw(display, 1, &features);
+    io.AddMousePosEvent(origin.x + 570, origin.y + 82);
+    Draw(display, 1, &features);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    Draw(display, 1, &features);
+    rc::RenderDiagnostic issue;
+    ASSERT_TRUE(draft.graph.Validate(issue)) << issue.message;
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+    Draw(display, 1, &features);
+    EXPECT_FALSE(draft.graph.Validate(issue));
+    EXPECT_EQ(issue.instance, NameID("Presentation"));
+    EXPECT_EQ(issue.port, NameID("color"));
+}
 
 TEST_F(GraphViewTest, ResizeAfterPanAndZoomPreservesTheViewedGraphPoint)
 {

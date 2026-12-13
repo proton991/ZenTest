@@ -33,7 +33,7 @@ void ExpectSceneTriangleRange(const RenderScene& scene, uint32_t instance, uint3
 
 TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPoseUpdates)
 {
-    ShaderProgramManager::GetInstance().StoreProgram(
+    device->GetShaderProgramManager().StoreProgram(
         ZEN_NEW() ComputeFileSP(device, "TriangleRecordCheckSP", "VoxelGI/Calibration/triangle_record_check.comp.spv"));
     sg::Scene              source;
     sg::Node               node(0, "triangle");
@@ -211,14 +211,14 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
     }
     RHIBuffer*     vertexSlots[RenderFrameState::kMaxFramesInFlight]{};
     uint64_t       vertexGenerations[RenderFrameState::kMaxFramesInFlight]{};
-    const uint32_t slots = GRenderFrameState.GetNumFramesInFlight();
+    const uint32_t slots = device->GetFrameState().GetNumFramesInFlight();
     for (uint32_t frame = 0; frame < 4 * slots; ++frame)
     {
         RHIResourcePtr<RHIBuffer>       previous(scene.GetVertexBuffer());
         const uint64_t                  previousGeneration = scene.GetVertexGeneration();
         const HeapVector<asset::Vertex> previousVertices   = scene.GetVertices();
         device->NextFrame();
-        const uint32_t slot = ToIndex(GRenderFrameState.GetFrameSlot());
+        const uint32_t slot = ToIndex(device->GetFrameState().GetFrameSlot());
         vertices[0].pos.x   = -0.9f + 0.01f * frame;
         if (frame == 1)
         {
@@ -384,7 +384,7 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRangesPreserveSubmeshOrderAndEmptyInst
 
 TEST_P(RasterComputeGPUTest, BakedFbxMorphAndSkinPosesReachGpuGeometry)
 {
-    EnsureRendererServer();
+    ASSERT_TRUE(SharedGPUDevicePool::EnsureRendererServer(device));
     const std::string path =
         (std::filesystem::path(__FILE__).parent_path() / "Assets/FBX/combined_morph_skin.zenasset").string();
     asset::SceneLoadResult loaded = asset::LoadScene(path);

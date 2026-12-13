@@ -2,7 +2,7 @@ TEST_P(RayQueryIntegrationTest, NearOriginSurfaceOffsetsRejectSelfHits)
 {
     if (device->GetGPUInfo().rayQuery.IsUsable())
     {
-        ShaderProgramManager::GetInstance().StoreProgram(
+        device->GetShaderProgramManager().StoreProgram(
             ZEN_NEW() ComputeFileSP(device, "RayOriginCheckSP", "VoxelGI/Calibration/ray_origin_check.comp.spv"));
         sg::Scene source;
         source.GetAABB()                    = sg::AABB(Vec3(-1), Vec3(1));

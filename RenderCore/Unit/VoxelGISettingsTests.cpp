@@ -1,4 +1,4 @@
-#include "Graphics/RenderCore/V2/VoxelGISettings.h"
+#include "Graphics/RenderCore/VoxelGISettings.h"
 #include "Platform/ConfigLoader.h"
 #include <gtest/gtest.h>
 #include <limits>

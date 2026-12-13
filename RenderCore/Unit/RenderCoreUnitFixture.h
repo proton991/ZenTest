@@ -1,28 +1,30 @@
 #pragma once
-#include "ZenRender/RDG/detail/RDGPassCompiler.h"
+#include "Graphics/RenderCore/RenderCoreDefs.h"
+#include "ZenRender/Renderer/ShaderPrograms.h"
+#include "ZenRender/RDG/Detail/RDGPassCompiler.h"
 #include "ZenRHI/TestSupport/FakeRHI.h"
 #include <span>
-#include "Math/Math.h"
+#include "ZenRender/Scene/Math.h"
 #include "Utils/Errors.h"
 #include "ZenRender/RDG/RDGDebugSnapshot.h"
-#include "Graphics/RenderCore/V2/RenderDevice.h"
-#include "Graphics/RenderCore/V2/RenderObject.h"
+#include "ZenRender/Runtime/RenderDevice.h"
+#include "Graphics/RenderCore/RenderScene.h"
+#include "ZenRender/Scene/RenderObject.h"
 #include "ZenRHI/RHIShaderUtil.h"
 #include "Platform/FileSystem.h"
-#include "Graphics/RenderCore/V2/TextureManager.h"
-#include "Graphics/RenderCore/V2/Renderer/RendererServer.h"
-#include "Graphics/RenderCore/V2/Renderer/RendererUtils.h"
-#include "Graphics/RenderCore/V2/Renderer/GBuffer.h"
-#include "Graphics/RenderCore/V2/Renderer/SceneCulling.h"
-#include "Graphics/RenderCore/V2/Renderer/VoxelizerBase.h"
-#include "Graphics/RenderCore/V2/Renderer/VoxelGIRenderer.h"
-#include "Graphics/RenderCore/V2/Renderer/HybridGIRenderer.h"
-#include "Graphics/RenderCore/V2/Renderer/SceneShadowRenderer.h"
-#include "Graphics/RenderCore/V2/Renderer/DeferredLightingRenderer.h"
-#include "Graphics/RenderCore/V2/Renderer/GBuffer.h"
-#include "Graphics/RenderCore/V2/Renderer/SkyboxRenderer.h"
-#include "Graphics/RenderCore/V2/RenderConfig.h"
-#include "Graphics/Shared/LightingCapture.h"
+#include "Graphics/RenderCore/TextureManager.h"
+#include "ZenRender/Renderer/RendererServer.h"
+#include "ZenRender/Features/RendererUtils.h"
+#include "ZenRender/Features/GBuffer.h"
+#include "ZenRender/Features/SceneCulling.h"
+#include "ZenRender/Features/GI/VoxelizerBase.h"
+#include "ZenRender/Features/GI/VoxelGIRenderer.h"
+#include "ZenRender/Features/GI/HybridGIRenderer.h"
+#include "ZenRender/Features/SceneShadowRenderer.h"
+#include "ZenRender/Features/DeferredLightingRenderer.h"
+#include "ZenRender/Features/SkyboxRenderer.h"
+#include "Graphics/RenderCore/RenderConfig.h"
+#include "ZenRender/Features/Shared/LightingCapture.h"
 #include "SceneGraph/Camera.h"
 #include "SceneGraph/Scene.h"
 #include "AssetLib/TextureLoader.h"
@@ -60,7 +62,7 @@ struct RDGSubmissionTestAccess
 
     static RHICompletionSet FrameCompletion(const RenderDevice& device)
     {
-        return device.m_frames[ToIndex(GRenderFrameState.GetFrameSlot())].retirement.requiredSerials;
+        return device.m_frames[ToIndex(device.GetFrameState().GetFrameSlot())].retirement.requiredSerials;
     }
 
     static RHIViewport* RecreateViewport(const RenderDevice& device)
@@ -268,6 +270,7 @@ namespace zen::test::rc_unit
 {
 struct SceneInputs
 {
+    TextureManager*                                textureOwner{nullptr};
     const FrameBufferRing*                         vertexRing{};
     RHIBuffer*                                     vertices{};
     RHIBuffer*                                     indices{};
@@ -336,7 +339,8 @@ protected:
 class RenderCoreEnvironmentTest : public RenderCoreTest
 {
 protected:
-    TestViewport viewport;
+    TestViewport              viewport;
+    UniquePtr<RendererServer> server;
 
     void SetUp() override;
     void TearDown() override;
@@ -369,13 +373,6 @@ protected:
     RHISubmissionGate gate;
 };
 
-class EngineExecutorTest : public RHIExecutorTest
-{
-protected:
-    void SetUp() override;
-    void TearDown() override;
-};
-
 // Exercise the actual shared allocation/reset contract without loading a scene or GPU shaders.
 class TestVoxelVolumes : public VoxelizerBase
 {
@@ -404,7 +401,7 @@ public:
 
         RegisterReflectedShader(m_backend, "VoxelClearOwnersSP", info);
 
-        CreateTestShaderProgram(m_pRenderDevice, "VoxelClearOwnersSP");
+        CreateTestShaderProgram(static_cast<RenderDevice*>(m_pRenderDevice), "VoxelClearOwnersSP");
 
         PrepareTextures();
 
@@ -441,7 +438,7 @@ public:
 
         RegisterReflectedShader(m_backend, "VoxelClearOwnersAveragedSP", info);
 
-        CreateTestShaderProgram(m_pRenderDevice, "VoxelClearOwnersAveragedSP");
+        CreateTestShaderProgram(static_cast<RenderDevice*>(m_pRenderDevice), "VoxelClearOwnersAveragedSP");
     }
 
 private:

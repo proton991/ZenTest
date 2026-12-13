@@ -13,19 +13,19 @@ protected:
     {
         // An upload ticket can still be queued. Publish its serials before choosing which GPU work to complete.
         device->FlushRHIThread();
-        ASSERT_TRUE(GDynamicRHI->WaitForCompletion(RHICommandContextType::eGraphics,
-                                                   GDynamicRHI->GetLastSubmittedSerial(RHICommandContextType::eGraphics)));
-        ASSERT_TRUE(GDynamicRHI->WaitForCompletion(RHICommandContextType::eTransfer,
-                                                   GDynamicRHI->GetLastSubmittedSerial(RHICommandContextType::eTransfer)));
+        ASSERT_TRUE(device->GetRHI().WaitForCompletion(
+            RHICommandContextType::eGraphics, device->GetRHI().GetLastSubmittedSerial(RHICommandContextType::eGraphics)));
+        ASSERT_TRUE(device->GetRHI().WaitForCompletion(
+            RHICommandContextType::eTransfer, device->GetRHI().GetLastSubmittedSerial(RHICommandContextType::eTransfer)));
         device->CollectCompletedResources();
     }
 
     RHIBatchResult SubmitCompute(RHIResource* resource)
     {
         RHICommandListPtr commands(
-            RHICommandList::Create(GDynamicRHI->GetCommandContext(RHICommandContextType::eAsyncCompute)));
+            RHICommandList::Create(device->GetRHI().GetCommandContext(RHICommandContextType::eAsyncCompute)));
         commands->RetainResource(resource);
-        RHICommandListExecutor* executor = static_cast<RHICommandListExecutor*>(GDynamicRHI);
+        RHICommandListExecutor* executor = &device->GetRHI();
         const RHIBatchResult    result   = executor->SubmitFrame(*commands, nullptr).Wait();
         device->FlushRHIThread();
         EXPECT_EQ(result.submission, RHISubmissionResult::eSuccess);
@@ -37,9 +37,9 @@ protected:
 
 TEST_P(AsyncComputeLifetimeTest, CachedProgressReadsNeverPollAndQueriesKeepTheirExecutionPolicy)
 {
-    RHICommandListExecutor* executor = static_cast<RHICommandListExecutor*>(GDynamicRHI);
-    GDynamicRHI->GetRuntime().thread.Flush();
-    GDynamicRHI->GetRuntime().thread.Invoke([this] {
+    RHICommandListExecutor* executor = &device->GetRHI();
+    device->GetRHI().GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Invoke([this] {
         rhi->submitted = {7, 5, 3};
         rhi->completed = {2, 4, 1};
     });
@@ -55,7 +55,7 @@ TEST_P(AsyncComputeLifetimeTest, CachedProgressReadsNeverPollAndQueriesKeepTheir
     EXPECT_EQ(rhi->progressQueries, queries + (inlineMode ? RHICompletionSet::kQueueCount : 0u));
 
     executor->PollGPUProgress();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_EQ(executor->GetCachedSubmittedSerials().Get(RHICommandContextType::eGraphics), 7u);
     EXPECT_EQ(device->GetCachedCompletedSerials().Get(RHICommandContextType::eGraphics), 2u);
     EXPECT_EQ(device->GetCachedCompletedSerials().Get(RHICommandContextType::eAsyncCompute), 4u);
@@ -89,10 +89,10 @@ TEST_P(AsyncComputeLifetimeTest, ComputeWithoutGraphicsConsumerProtectsPoolAndRe
     CompleteGraphicsAndTransfer();
     EXPECT_FALSE(destroyed.contains(id));
     EXPECT_GT(resources->GetPoolStats().retiringBytes, 0u);
-    ASSERT_TRUE(GDynamicRHI->WaitForCompletion(RHICommandContextType::eAsyncCompute,
-                                               compute.requiredSerials.Get(RHICommandContextType::eAsyncCompute)));
+    ASSERT_TRUE(device->GetRHI().WaitForCompletion(RHICommandContextType::eAsyncCompute,
+                                                   compute.requiredSerials.Get(RHICommandContextType::eAsyncCompute)));
     device->CollectCompletedResources();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_TRUE(destroyed.contains(id));
     EXPECT_EQ(resources->GetPoolStats().retiringBytes, 0u);
 }
@@ -114,20 +114,20 @@ TEST_P(AsyncComputeLifetimeTest, FailedComputeWaitPreventsFrameSlotReuseAndOwner
     EXPECT_FALSE(destroyed.contains(id));
     ASSERT_FALSE(rhi->submissionWaits.empty());
     EXPECT_EQ(rhi->submissionWaits.back().first, RHICommandContextType::eAsyncCompute);
-    const RenderFrameSlot slot = GRenderFrameState.GetFrameSlot();
+    const RenderFrameSlot slot = device->GetFrameState().GetFrameSlot();
     rhi->failSubmissionWait    = false;
     device->NextFrame();
     device->FlushRHIThread();
-    EXPECT_EQ(GRenderFrameState.GetFrameSlot(), slot);
+    EXPECT_EQ(device->GetFrameState().GetFrameSlot(), slot);
     EXPECT_EQ(rhi->frameBegins, begins + 2);
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_TRUE(destroyed.contains(id));
     EXPECT_EQ(rhi->deviceIdleWaits, 0u);
 }
 
 TEST_P(AsyncComputeLifetimeTest, StagingHonorsComputeUsersWithoutWaitingForUnrelatedWork)
 {
-    StagingBufferManager staging(16, 16);
+    StagingBufferManager staging(*device, 16, 16);
     StagingAllocation    allocation, reused;
     ASSERT_EQ(staging.Allocate(16, 4, &allocation), StagingFlushAction::eNone);
     const RHIBatchResult compute = SubmitCompute(allocation.pBuffer);
@@ -140,7 +140,7 @@ TEST_P(AsyncComputeLifetimeTest, StagingHonorsComputeUsersWithoutWaitingForUnrel
     staging.Release(reused, {});
     staging.Destroy();
 
-    StagingBufferManager           uploadStaging(64, 64);
+    StagingBufferManager           uploadStaging(*device, 64, 64);
     StagingUploadQueue             uploads(device, &uploadStaging);
     RHIBuffer*                     destination = Buffer();
     const RHIBatchResult           unrelated   = SubmitCompute(nullptr);
@@ -149,7 +149,7 @@ TEST_P(AsyncComputeLifetimeTest, StagingHonorsComputeUsersWithoutWaitingForUnrel
     ASSERT_TRUE(uploads.Flush());
     CompleteGraphicsAndTransfer();
     uploads.ReclaimResources();
-    EXPECT_LT(GDynamicRHI->QueryLastCompletedSerial(RHICommandContextType::eAsyncCompute),
+    EXPECT_LT(device->GetRHI().QueryLastCompletedSerial(RHICommandContextType::eAsyncCompute),
               unrelated.requiredSerials.Get(RHICommandContextType::eAsyncCompute));
     ASSERT_EQ(uploadStaging.Allocate(64, 4, &reused), StagingFlushAction::eNone);
     uploadStaging.Release(reused, {});
@@ -182,20 +182,7 @@ TEST_P(AsyncComputeLifetimeTest, ColdAllocationUsesDeviceServiceAndPreservesDesc
     RDGExtractedTexture outputTexture = resources->QueueTextureExtraction(texture);
     ASSERT_TRUE(graph.End());
     RDGExecutor executor(&device->GetRDGContext());
-    bool        prepared = false;
-    {
-        struct RestoreRHI
-        {
-            DynamicRHI* facade{GDynamicRHI};
-            ~RestoreRHI()
-            {
-                GDynamicRHI = facade;
-            }
-        } restore;
-        GDynamicRHI = nullptr; // No global backend fallback during cold materialization.
-        prepared    = executor.Prepare(&graph);
-    }
-    ASSERT_TRUE(prepared);
+    ASSERT_TRUE(executor.Prepare(&graph));
     EXPECT_FALSE(outputBuffer);
     EXPECT_FALSE(outputTexture);
     ASSERT_TRUE(device->ExecuteRenderGraph(graph));
@@ -235,12 +222,12 @@ TEST_P(AsyncComputeLifetimeTest, ColdAllocationUsesDeviceServiceAndPreservesDesc
     CompleteGraphicsAndTransfer();
     EXPECT_FALSE(destroyed.contains(bufferId));
     EXPECT_FALSE(destroyed.contains(textureId));
-    ASSERT_TRUE(GDynamicRHI->WaitForCompletion(RHICommandContextType::eAsyncCompute,
-                                               compute.requiredSerials.Get(RHICommandContextType::eAsyncCompute)));
+    ASSERT_TRUE(device->GetRHI().WaitForCompletion(RHICommandContextType::eAsyncCompute,
+                                                   compute.requiredSerials.Get(RHICommandContextType::eAsyncCompute)));
     device->CollectCompletedResources();
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_TRUE(destroyed.contains(bufferId));
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_TRUE(destroyed.contains(textureId));
     device->DestroyBuffer(source);
 }
@@ -277,7 +264,7 @@ TEST_P(AsyncComputeLifetimeTest, AllocationFailureRollsBackWithoutPublishingStat
         EXPECT_EQ(resources->GetPoolStats().assignedCount, 0u);
         EXPECT_FALSE(RDGSubmissionTestAccess::HasHistory(*device, rhi->lastBufferId));
         device->CollectCompletedResources();
-        GDynamicRHI->GetRuntime().thread.Flush();
+        device->GetRHI().GetRuntime().thread.Flush();
         EXPECT_TRUE(destroyed.contains(rhi->lastBufferId));
         rhi->failBufferCreationAt  = 0;
         rhi->failTextureCreationAt = 0;
@@ -288,7 +275,7 @@ TEST_P(AsyncComputeLifetimeTest, AllocationFailureRollsBackWithoutPublishingStat
 TEST_P(AsyncComputeLifetimeTest, PooledPreparationAndRecordingOnlyReadPublishedProgress)
 {
     RDGExecutor         recorder(&device->GetRDGContext());
-    RHICommandListPtr   commands(RHICommandList::Create(GDynamicRHI->GetCommandContext(RHICommandContextType::eGraphics)));
+    RHICommandListPtr   commands(RHICommandList::Create(device->GetRHI().GetCommandContext(RHICommandContextType::eGraphics)));
     RenderGraph         graph(device->GetRDGContext(), "snapshot_only_recording");
     RDGResourceManager* resources = graph.GetResourceManager();
     ASSERT_TRUE(graph.Begin());
@@ -343,7 +330,7 @@ TEST_P(SingleFrameComputeLifetimeTest, ComputeCompletionIsRequiredBeforeReusingT
     device->NextFrame();
     device->FlushRHIThread();
     EXPECT_EQ(rhi->frameBegins, 2u);
-    GDynamicRHI->GetRuntime().thread.Flush();
+    device->GetRHI().GetRuntime().thread.Flush();
     EXPECT_TRUE(destroyed.contains(id));
     EXPECT_EQ(rhi->deviceIdleWaits, 0u);
 }
@@ -352,7 +339,7 @@ INSTANTIATE_TEST_SUITE_P(ExecutionModes,
                          SingleFrameComputeLifetimeTest,
                          testing::Values(RHIExecutionMode::eInline, RHIExecutionMode::eThreaded));
 
-TEST_F(EngineExecutorTest, PendingComputeTicketBecomesAComputeCompletionRequirement)
+TEST_F(RHIExecutorTest, PendingComputeTicketBecomesAComputeCompletionRequirement)
 {
     RHIBufferCreateInfo info;
     info.size                = 64;
@@ -383,7 +370,7 @@ TEST_F(EngineExecutorTest, PendingComputeTicketBecomesAComputeCompletionRequirem
                                             result.requiredSerials.Get(RHICommandContextType::eAsyncCompute)));
     EXPECT_TRUE(retirement.IsCompleteAt(executor->QueryCompletedSerials()));
     EXPECT_EQ(destructions, 3u);
-    GDynamicRHI->GetRuntime().thread.Flush();
+    executor->GetRuntime().thread.Flush();
     EXPECT_TRUE(destroyed.contains(id));
 }
 

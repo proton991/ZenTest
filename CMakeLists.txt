@@ -33,11 +33,11 @@ add_subdirectory(AppEditor)
 # Policy, Runner Self-Tests, and Pillar 2 Visual/Perf Playground CTest Integration
 if(Python3_Interpreter_FOUND)
     add_test(NAME NoEngineExceptions
-        COMMAND "${Python3_EXECUTABLE}" "${ZEN_ENGINE_SOURCE_DIR}/tools/check_no_exceptions.py")
+        COMMAND "${Python3_EXECUTABLE}" "${ZEN_ENGINE_SOURCE_DIR}/Tools/check_no_exceptions.py")
     set_tests_properties(NoEngineExceptions PROPERTIES LABELS "unit;policy" TIMEOUT 30)
 
     add_test(NAME NormalizeLineEndings
-        COMMAND "${Python3_EXECUTABLE}" "${ZEN_ENGINE_SOURCE_DIR}/tools/normalize_line_endings.py" --check)
+        COMMAND "${Python3_EXECUTABLE}" "${ZEN_ENGINE_SOURCE_DIR}/Tools/normalize_line_endings.py" --check)
     set_tests_properties(NormalizeLineEndings PROPERTIES LABELS "unit;policy" TIMEOUT 30)
 
     add_test(NAME ZenTestRunnerSelfTests

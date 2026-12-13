@@ -4,11 +4,14 @@
 #include <volk.h>
 #include "ZenRHI/RHICommandListExecutor.h"
 #include "ZenRHI/TestSupport/ScopedVulkanCall.h"
-#include "Graphics/RenderCore/V2/RenderConfig.h"
-#include "Graphics/RenderCore/V2/RenderDevice.h"
-#include "Graphics/RenderCore/V2/Renderer/RendererServer.h"
-#include "Graphics/RenderCore/V2/ShaderProgram.h"
-#include "Graphics/RenderCore/V2/Renderer/SceneCulling.h"
+#include "Graphics/RenderCore/RenderConfig.h"
+#include "Graphics/RenderCore/RenderCoreDefs.h"
+#include "Graphics/RenderCore/RenderingSettings.h"
+#include "ZenRender/Renderer/ShaderPrograms.h"
+#include "ZenRender/Runtime/RenderDevice.h"
+#include "ZenRender/Renderer/RendererServer.h"
+#include "ZenRender/Runtime/ShaderProgram.h"
+#include "ZenRender/Features/SceneCulling.h"
 #include "ZenRender/RDG/RenderGraph.h"
 #include "Platform/NativeWindow.h"
 #include <gtest/gtest.h>
@@ -62,9 +65,8 @@ protected:
         config.visible = false;
         config.width = config.height = 256;
         window                       = MakeUnique<platform::NativeWindow>(config);
-        device   = MakeUnique<RenderDevice>(RHIAPIType::eVulkan, 2,
-                                            std::get<0>(GetParam()) ? RHIExecutionMode::eThreaded : RHIExecutionMode::eInline,
-                                            std::get<1>(GetParam()) ? AsyncComputeMode::eAuto : AsyncComputeMode::eDisabled);
+        device   = CreateRenderDevice(2, std::get<0>(GetParam()) ? RHIExecutionMode::eThreaded : RHIExecutionMode::eInline,
+                                      std::get<1>(GetParam()) ? AsyncComputeMode::eAuto : AsyncComputeMode::eDisabled);
         viewport = device->CreateViewport(window->GetRHIWindowHandle(), 256, 256, false);
         ASSERT_NE(viewport, nullptr);
         device->Init(viewport);
@@ -74,7 +76,7 @@ protected:
     {
         if (device)
         {
-            ShaderProgramManager::GetInstance().Destroy();
+            server.Reset();
             device->Destroy();
         }
         zen::rc::RenderConfig::GetInstance().rhiDevice.SetRayTracingDisabled(previousRayTracingDisabled);
@@ -84,7 +86,8 @@ public:
     void ReadBack(RHIBuffer* destination)
     {
         RHITexture*       source = viewport->GetColorBackBuffer();
-        RHICommandListPtr commands(RHICommandList::Create(GDynamicRHI->GetCommandContext(RHICommandContextType::eGraphics)));
+        RHICommandListPtr commands(
+            RHICommandList::Create(device->GetRHI().GetCommandContext(RHICommandContextType::eGraphics)));
         const RHIFlags<RHIPipelineStageFlagBits> transfer(RHIPipelineStageFlagBits::eTransfer);
         const RHIFlags<RHIPipelineStageFlagBits> color(RHIPipelineStageFlagBits::eColorAttachmentOutput);
         const RHITextureSubresourceRange         range = viewport->GetColorBackBufferRange();
@@ -101,14 +104,14 @@ public:
                                    RHITextureUsage::eTransferSrc, RHITextureUsage::eColorAttachment, range};
         commands->AddTransitions(transfer, color, {}, {}, MakeVecView(after));
         RHICommandList* lists[] = {commands.get()};
-        ASSERT_EQ(GDynamicRHI->SubmitCommandLists(lists), RHISubmissionResult::eSuccess);
-        GDynamicRHI->WaitDeviceIdle();
+        ASSERT_EQ(device->GetRHI().SubmitCommandLists(lists), RHISubmissionResult::eSuccess);
+        device->GetRHI().WaitDeviceIdle();
     }
 
     void PrepareRenderer()
     {
-        ShaderProgramManager::GetInstance().BuildShaderPrograms(device.Get());
-        device->InitializeRendererServer();
+        ASSERT_TRUE(BuildShaderPrograms(*device, RenderConfig::GetInstance().hybridHitStream));
+        server = MakeUnique<RendererServer>(*device, LoadRendererSettings(platform::ConfigLoader::GetInstance()));
         ZeroSurfaceExtent::original = vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
     }
 
@@ -130,6 +133,7 @@ public:
     // Outlives the device, which destroys every viewport during teardown.
     UniquePtr<platform::NativeWindow> secondWindow;
     UniquePtr<RenderDevice>           device;
+    UniquePtr<RendererServer>         server;
     RHIViewport*                      viewport{nullptr};
     bool                              previousRayTracingDisabled{false};
 };
@@ -160,15 +164,15 @@ TEST_P(VulkanPresentationReviewTest, ClearOnlyGraphPresentsAndNextAttachmentFram
     readback->Unmap();
     device->DestroyBuffer(readback);
 
-    RHICommandListExecutor* executor = static_cast<RHICommandListExecutor*>(GDynamicRHI);
-    RHICommandListPtr       commands(RHICommandList::Create(executor->GetCommandContext(RHICommandContextType::eGraphics)));
+    RHICommandListExecutor& executor = device->GetRHI();
+    RHICommandListPtr       commands(RHICommandList::Create(executor.GetCommandContext(RHICommandContextType::eGraphics)));
     RHIRenderingLayout      layout{};
     layout.SetRenderArea(0, 0, viewport->GetWidth(), viewport->GetHeight());
     layout.AddColorRenderTarget(viewport->GetSwapchainFormat(), viewport->GetColorBackBuffer(), RHIRenderTargetLoadOp::eLoad,
                                 RHIRenderTargetStoreOp::eStore);
     commands->BeginRendering(&layout);
     commands->EndRendering();
-    const RHIBatchResult result = executor->SubmitFrame(*commands, viewport).Wait();
+    const RHIBatchResult result = executor.SubmitFrame(*commands, viewport).Wait();
     EXPECT_EQ(result.submission, RHISubmissionResult::eSuccess);
     EXPECT_TRUE(result.presentation.presented);
     device->WaitForIdle();
@@ -176,14 +180,14 @@ TEST_P(VulkanPresentationReviewTest, ClearOnlyGraphPresentsAndNextAttachmentFram
 
 TEST_P(VulkanPresentationReviewTest, SameSizeRestoreRetriesDeferredNativeZeroExtent)
 {
-    PrepareRenderer();
+    ASSERT_NO_FATAL_FAILURE(PrepareRenderer());
     {
         test::ScopedVulkanCall queryExtent(vkGetPhysicalDeviceSurfaceCapabilitiesKHR, &ZeroSurfaceExtent::Query);
         device->ResizeViewport(viewport, 257, 256);
         ASSERT_EQ(viewport->GetWidth(), 257u);
         ASSERT_EQ(viewport->GetHeight(), 256u);
         ASSERT_EQ(viewport->GetColorBackBuffer(), nullptr);
-        ASSERT_TRUE(GDynamicRHI->GetRuntime().thread.Invoke(&RHIViewport::NeedsRecreation, viewport));
+        ASSERT_TRUE(device->GetRHI().GetRuntime().thread.Invoke(&RHIViewport::NeedsRecreation, viewport));
 
         // The wait outlasts the decline limit, and polling the surface does not drain frames.
         CountDeviceIdleWaits::original = vkDeviceWaitIdle;
@@ -205,14 +209,14 @@ TEST_P(VulkanPresentationReviewTest, SameSizeRestoreRetriesDeferredNativeZeroExt
     EXPECT_EQ(PresentFrame(viewport), RenderFrameResult::eSubmitted);
     ASSERT_NE(viewport->GetColorBackBuffer(), nullptr);
     ASSERT_NE(viewport->GetDepthStencilBackBuffer(), nullptr);
-    EXPECT_FALSE(GDynamicRHI->GetRuntime().thread.Invoke(&RHIViewport::NeedsRecreation, viewport));
+    EXPECT_FALSE(device->GetRHI().GetRuntime().thread.Invoke(&RHIViewport::NeedsRecreation, viewport));
     device->WaitForIdle();
     EXPECT_TRUE(device->PollFrameSubmissions(true));
 }
 
 TEST_P(VulkanPresentationReviewTest, DeferredViewportLeavesOtherViewportsPresenting)
 {
-    PrepareRenderer();
+    ASSERT_NO_FATAL_FAILURE(PrepareRenderer());
     RHIViewport* other = CreateSecondViewport();
     ASSERT_NE(other, nullptr);
     {
@@ -235,7 +239,7 @@ TEST_P(VulkanPresentationReviewTest, DeferredViewportLeavesOtherViewportsPresent
 
 TEST_P(VulkanPresentationReviewTest, InitialZeroExtentViewportRecoversWithoutResizeEvent)
 {
-    PrepareRenderer();
+    ASSERT_NO_FATAL_FAILURE(PrepareRenderer());
     RHIViewport* deferred = nullptr;
     {
         test::ScopedVulkanCall queryExtent(vkGetPhysicalDeviceSurfaceCapabilitiesKHR, &ZeroSurfaceExtent::Query);
@@ -255,12 +259,11 @@ TEST_P(VulkanPresentationReviewTest, InitialZeroExtentViewportRecoversWithoutRes
 
 TEST_P(VulkanPresentationReviewTest, RendererInitializationWarmsRegisteredComputeKeysForLaterReuse)
 {
-    ShaderProgramManager& programs = ShaderProgramManager::GetInstance();
-    programs.BuildShaderPrograms(device.Get());
-    device->InitializeRendererServer();
-    const HeapVector<NameID>&  warmups = programs.GetInitializationWarmups();
-    const PipelineCacheMetrics warmed  = device->GetPipelineCacheMetrics();
-    const bool                 culling = SupportsGBufferCulling(device->GetGPUInfo());
+    ASSERT_NO_FATAL_FAILURE(PrepareRenderer());
+    ShaderProgramManager&      programs = device->GetShaderProgramManager();
+    const HeapVector<NameID>&  warmups  = programs.GetInitializationWarmups();
+    const PipelineCacheMetrics warmed   = device->GetPipelineCacheMetrics();
+    const bool                 culling  = SupportsGBufferCulling(device->GetGPUInfo());
     // Voxel debug-view programs, plus G-buffer culling where supported. The GI denoiser's programs
     // run from the first GI frame, so none waits for warm-up (the removed HybridTemporalSP did).
     EXPECT_EQ(warmups.size(), culling ? 3u : 2u);
@@ -280,8 +283,8 @@ TEST_P(VulkanPresentationReviewTest, RendererInitializationWarmsRegisteredComput
 
 TEST_P(VulkanPresentationReviewTest, RegisteredProgramsCreateShadersAndRequireRayQueryOnlyWhenSupported)
 {
-    ShaderProgramManager& programs = ShaderProgramManager::GetInstance();
-    programs.BuildShaderPrograms(device.Get());
+    ShaderProgramManager& programs = device->GetShaderProgramManager();
+    ASSERT_TRUE(BuildShaderPrograms(*device, RenderConfig::GetInstance().hybridHitStream));
     const bool rayQuery = device->GetGPUInfo().rayQuery.IsUsable();
     EXPECT_FALSE(std::get<2>(GetParam()) && rayQuery);
     uint32_t hardwarePrograms = 0;
@@ -323,13 +326,13 @@ TEST_P(VulkanPresentationReviewTest, LowReportedVaryingLimitsSkipOnlyHybridIndir
     // Change the engine's reported limits, leaving the physical device and its shader
     // validation intact. Unsupported programs must be absent before module creation.
     RHIGPUInfo&           reported = const_cast<RHIGPUInfo&>(device->GetGPUInfo());
-    ShaderProgramManager& programs = ShaderProgramManager::GetInstance();
+    ShaderProgramManager& programs = device->GetShaderProgramManager();
     for (bool vertexLimit : {true, false})
     {
         SCOPED_TRACE(vertexLimit);
         ScopedReportedVaryingLimits limits(reported, vertexLimit);
         EXPECT_FALSE(SupportsHybridGBufferCulling(reported));
-        programs.BuildShaderPrograms(device.Get());
+        ASSERT_TRUE(BuildShaderPrograms(*device, RenderConfig::GetInstance().hybridHitStream));
         const HashMap<NameID, ShaderProgram*>& registered = programs.GetPrograms();
         for (NameID name : {NameID("HybridReceiverIndirectSP"), NameID("HybridReceiverMaskedIndirectSP")})
         {
@@ -350,14 +353,14 @@ TEST_P(VulkanPresentationReviewTest, MissingIndirectFirstInstanceSkipsCullerWarm
 {
     RHIGPUInfo&           reported            = const_cast<RHIGPUInfo&>(device->GetGPUInfo());
     const bool            supported           = reported.supportDrawIndirectFirstInstance;
-    ShaderProgramManager& programs            = ShaderProgramManager::GetInstance();
+    ShaderProgramManager& programs            = device->GetShaderProgramManager();
     reported.supportDrawIndirectFirstInstance = false;
-    programs.BuildShaderPrograms(device.Get());
+    const bool built                          = BuildShaderPrograms(*device, RenderConfig::GetInstance().hybridHitStream);
     reported.supportDrawIndirectFirstInstance = supported;
-    const HeapVector<NameID>& warmups         = programs.GetInitializationWarmups();
+    ASSERT_TRUE(built);
+    const HeapVector<NameID>& warmups = programs.GetInitializationWarmups();
     EXPECT_EQ(std::find(warmups.begin(), warmups.end(), NameID("SceneFrustumCullSP")), warmups.end());
     EXPECT_EQ(programs.RequestShaderProgram("SceneFrustumCullSP"), nullptr);
-    programs.Destroy();
 }
 
 std::vector<std::tuple<bool, bool, bool>> PresentationReviewModes()

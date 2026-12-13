@@ -37,7 +37,7 @@ from metrics import (
     evaluate_temporal_stability,
 )
 from playground_base import ViewSpec, build_views_references, evaluate_view
-from Playgrounds.generators.gltf_util import to_normalized
+from Playgrounds.Generators.gltf_util import to_normalized
 from reference import load_gltf_primitives
 
 PLAYGROUND_ID = 'PG03_MaterialPlayground'

@@ -1,6 +1,6 @@
-#include "Graphics/RenderCore/V2/VoxelResourcePlanning.h"
-#include "Graphics/RenderCore/V2/ComputeDispatch.h"
-#include "Graphics/Shared/VoxelGI.h"
+#include "ZenRender/Features/GI/VoxelResourcePlanning.h"
+#include "ZenRender/Features/ComputeDispatch.h"
+#include "ZenRender/Features/Shared/VoxelGI.h"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <limits>

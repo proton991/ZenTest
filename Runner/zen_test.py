@@ -83,7 +83,7 @@ def resolve_playgrounds(registry: dict[str, Any], selector: str | None, tier: st
 
 
 def run_policy_checks() -> None:
-    tools_dir = ZEN_ENGINE_ROOT / 'tools'
+    tools_dir = ZEN_ENGINE_ROOT / 'Tools'
     for script in ('normalize_line_endings.py', 'check_no_exceptions.py'):
         path = tools_dir / script
         if not path.is_file():

@@ -123,9 +123,9 @@ private:
 
 TEST_P(RasterComputeGPUTest, CulledGBufferMatchesDirectOpaqueMaskedAndHybridReceivers)
 {
-    ShaderProgramManager::GetInstance().StoreProgram(
+    device->GetShaderProgramManager().StoreProgram(
         ZEN_NEW() ComputeFileSP(device, "SceneGBufferReadbackSP", "Tests/scene_gbuffer_readback.comp.spv"));
-    ShaderProgramManager::GetInstance().StoreProgram(
+    device->GetShaderProgramManager().StoreProgram(
         ZEN_NEW() ComputeFileSP(device, "SceneIndirectReadbackSP", "Tests/scene_indirect_readback.comp.spv"));
     sg::Scene                       source;
     HeapVector<UniquePtr<sg::Node>> nodes;
@@ -432,7 +432,7 @@ TEST_P(RasterComputeGPUTest, CulledGBufferMatchesDirectOpaqueMaskedAndHybridRece
 
 TEST_P(RasterComputeGPUTest, CulledGBufferKeepsFirstMaterialUseForCoplanarDraws)
 {
-    ShaderProgramManager::GetInstance().StoreProgram(
+    device->GetShaderProgramManager().StoreProgram(
         ZEN_NEW() ComputeFileSP(device, "SceneGBufferReadbackSP", "Tests/scene_gbuffer_readback.comp.spv"));
     sg::Scene     source;
     asset::Vertex vertices[3]{};
