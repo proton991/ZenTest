@@ -87,6 +87,14 @@ if(TARGET ZenUI)
 endif()
 
 # --- ZenEditor Unit & Native Tests ---
+if(TARGET zen_editor AND TARGET MakeRuntimeFixture)
+    add_test(NAME EditorPipelineCache
+        COMMAND ${CMAKE_COMMAND} "-DEDITOR=$<TARGET_FILE:zen_editor>" "-DFIXTURE=$<TARGET_FILE:MakeRuntimeFixture>"
+                "-DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/editor-pipeline-cache"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/Editor/PipelineCache.cmake")
+    set_tests_properties(EditorPipelineCache PROPERTIES LABELS "gpu;vulkan" TIMEOUT 120)
+endif()
+
 if(TARGET ZenEditorModel)
     add_executable(EditorModelTest
         Editor/EditorModelTests.cpp
