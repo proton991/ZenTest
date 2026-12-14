@@ -1,5 +1,6 @@
 """Matched-camera temporal regressions on the material wall and NewSponza's lit brickwork."""
 
+import math
 import os
 from copy import deepcopy
 from functools import lru_cache
@@ -126,15 +127,149 @@ def _measure(view, setup, prefix):
     return checks, meta
 
 
-def _native_wall_pixels(prefix, frame):
+def _native_pixels(prefix, frame):
     rgb, _, meta = load_capture_pair(Path(f'{prefix}.frame-{frame}.ppm'))
     if (rgb.shape != (1080, 1920, 3) or (meta['framebufferWidth'], meta['framebufferHeight']) != (1920, 1080)
             or meta['backend'] != 'hardware'):
-        raise ValueError(f'Unexpected bright-wall capture at frame {frame}')
+        raise ValueError(f'Unexpected native Sponza capture at frame {frame}')
+    return rgb, meta
+
+
+def _native_wall_pixels(prefix, frame):
+    rgb, meta = _native_pixels(prefix, frame)
     # Interior brick and mortar, excluding the lantern, door and arch throughout the strafe.
     luma = rgb[130:572, 269:845] @ np.asarray(LUMA_WEIGHTS, dtype=np.float32)
     median = Image.fromarray(np.rint(luma).astype(np.uint8)).filter(ImageFilter.MedianFilter(9))
     return luma, luma - np.asarray(median, dtype=np.float32), meta
+
+
+def _strafe_path(eye, target, step, start, end, frames):
+    keys = []
+    for frame in range(1, frames + 1):
+        offset = np.asarray(step) * max(0, min(frame - start, end - frame))
+        keys.append(dict(frame=frame, eye=(eye + offset).tolist(), target=(target + offset).tolist()))
+    return {'keys': keys}
+
+
+def _interior_history(directory, setup, exe):
+    """Sparse reflection support on the pillars and one-sided bounce history beside the arch."""
+    directory.mkdir(exist_ok=True)
+    setup = deepcopy(setup)
+    eye, target = [.245, -.215, -.075], [-.3, -.135, -.065]
+    setup['camera'].update(eye=eye, target=target, verticalFovDegrees=70.)
+    setup['rendering']['gi']['cone'].update(historyFrames=32, anchoredProbeHistoryFrames=32)
+    setup['run'].update(windowWidth=1920, windowHeight=1080, renderWidth=1920, renderHeight=1080)
+    setup_path, path, prefix = directory / 'hall.zenrender', directory / 'camera.json', directory / 'color'
+    write_json(setup_path, setup)
+    write_json(path, _strafe_path(eye, target, [0., 0., .00028], 150, 198, 198))
+    command = run_zenapp([f'--setup={setup_path}', f'--camera-path={path}', '--frames=198', '--warmup-frames=128',
+                          '--fixed-step', '--windowed', '--vsync=0', '--no-ui', '--async-compute=0', '--backend=hardware',
+                          f'--capture={prefix}', '--capture-frames=127-150,174,198'], directory / 'zenapp.log', exe=exe)
+    weights = np.asarray(LUMA_WEIGHTS, dtype=np.float32)
+    pose = previous = None
+    drift = 0.
+    for frame in range(127, 151):
+        rgb, meta = _native_pixels(prefix, frame)
+        if previous is not None and meta['projectionViewBits'] != pose:
+            raise ValueError(f'Interior camera moved during the hold at frame {frame}')
+        pose = meta['projectionViewBits']
+        # Two small receivers intermittently lost their reflection after a window of missed probes.
+        luma = np.stack([rgb[556:588, 1045:1077], rgb[476:508, 1084:1116]]) @ weights
+        if previous is not None:
+            drift = max(drift, float(np.abs(luma - previous).max()))
+        previous = luma
+    arch = rgb[252:288, 780:828] @ weights
+    _, midpoint = _native_pixels(prefix, 174)
+    returned, meta = _native_pixels(prefix, 198)
+    if midpoint['projectionViewBits'] == pose or meta['projectionViewBits'] != pose:
+        raise ValueError('Interior strafe did not leave and return to the held camera pose.')
+    change = float(np.abs(arch - returned[252:288, 780:828] @ weights).max())
+    # Use the bright-wall drift limit. The moving check catches dark silhouette pixels
+    # jumping by more than half the display range when the camera returns.
+    failed = [name for name, value, limit in [('held_drift', drift, 8.), ('arch_flash', change, 255. / 2)] if value > limit]
+    check = dict(name='sponza_interior_history', view='sponza_wall_flicker', env='kloofendal_sun',
+                 oracle='temporal', passed=not failed, failed_checks=failed, held_drift_8bit=drift,
+                 arch_flash_8bit=change, summary=f'Held drift {drift:.1f}/255, arch on return {change:.1f}/255')
+    provenance = build_provenance(exe, setup_path, [command], meta)
+    provenance['cameraPathSHA256'] = file_sha256(path)
+    return check, provenance
+
+
+def _lantern_motion(directory, setup, exe, motion):
+    """Revisit identical views of thin receivers under the lantern from opposite directions."""
+    directory.mkdir(exist_ok=True)
+    setup = deepcopy(setup)
+    approach = range(167, 172)
+    if motion == 'turn':
+        eye = [.217, -.177, -.116]
+        keys = []
+        for frame in range(1, 199):
+            step = max(0, min(frame - 150, 198 - frame)) - 12
+            yaw, pitch = math.radians(8 + 1.25 * step), math.radians(8 + 2 * step)
+            direction = [math.cos(yaw) * math.cos(pitch), math.sin(pitch), math.sin(yaw) * math.cos(pitch)]
+            keys.append(dict(frame=frame, eye=eye, target=[x + d for x, d in zip(eye, direction)]))
+        camera_path = {'keys': keys}
+        # Compare the held rough reflection with the first observation on return, then
+        # check a near-perpendicular door edge and a silhouette with bright probe history.
+        regions = {'doorway': (approach, np.s_[856:1040, 760:975], 255. / 3),
+                   'bevel': (approach, np.s_[1024:1072, 320:380], 64.),
+                   'rough_reflection': ((150,), np.s_[223:239, 1165:1181], 64.),
+                   'door_edge': ((156,), np.s_[606:622, 1043:1059], 64.),
+                   'silhouette': ((159,), np.s_[500:516, 1000:1016], 64.),
+                   # A weak current observation inherited bright or dark history on just one visit.
+                   'partial_history': ((165,), np.s_[601:614, 872:884], 64.),
+                   'direct_cone': ((150,), np.s_[756:770, 1684:1696], 64.),
+                   'bright_history': ((167,), np.s_[653:669, 836:852], 64.),
+                   'weak_directional_support': ((162,), np.s_[574:589, 943:961], 64.),
+                   'dark_history': ((162,), np.s_[589:599, 954:964], 64.)}
+    elif motion == 'walk':
+        camera_path = _strafe_path([.245, -.185, -.1304], [.38, -.156, -.1094], [0., 0., .0012], 150, 198, 198)
+        # The grille changes probe coverage during translation. A single supported tap
+        # can disappear on the return, which a patch average would miss.
+        regions = {'grille': (approach, np.s_[555:617, 875:942], 64.),
+                   'grazing_reflection': ((150,), np.s_[561:577, 1050:1062], 64.),
+                   'diffuse_bounce': ((169,), np.s_[536:572, 840:872], 64.),
+                   'cold_probe': ((156,), np.s_[311:323, 1909:1920], 64.),
+                   'lantern_rim': ((150,), np.s_[579:591, 1041:1053], 64.),
+                   'grazing_history': ((153,), np.s_[582:598, 1019:1035], 64.)}
+    else:
+        raise ValueError(f'Unknown lantern motion {motion}')
+    start = camera_path['keys'][0]
+    setup['camera'].update(eye=start['eye'], target=start['target'], verticalFovDegrees=70.)
+    setup['rendering']['gi']['cone'].update(historyFrames=32, anchoredProbeHistoryFrames=32)
+    setup_path, path, prefix = directory / f'{motion}.zenrender', directory / 'camera.json', directory / 'color'
+    write_json(setup_path, setup)
+    write_json(path, camera_path)
+    frames = sorted({f for pairs, _, _ in regions.values() for f in pairs})
+    captures = sorted([*frames, 174, *(348 - f for f in frames)])
+    frame_list = ','.join(map(str, captures))
+    command = run_zenapp([f'--setup={setup_path}', f'--camera-path={path}', '--frames=198', '--warmup-frames=128',
+                          '--fixed-step', '--windowed', '--vsync=0', '--no-ui', '--async-compute=0', '--backend=hardware',
+                          f'--capture={prefix}', f'--capture-frames={frame_list}'], directory / 'zenapp.log', exe=exe)
+    _, apex = _native_pixels(prefix, 174)
+    poses = {tuple(apex['projectionViewBits'])}
+    peaks = dict.fromkeys(regions, 0.)
+    weights = np.asarray(LUMA_WEIGHTS, dtype=np.float32)
+    for frame in frames:
+        outbound, first = _native_pixels(prefix, frame)
+        inbound, last = _native_pixels(prefix, 348 - frame)
+        pose = tuple(first['projectionViewBits'])
+        if pose != tuple(last['projectionViewBits']) or pose in poses:
+            raise ValueError(f'Invalid matched {motion} at frame {frame}')
+        poses.add(pose)
+        for name, (pairs, patch, _) in regions.items():
+            if frame not in pairs:
+                continue
+            delta = outbound[patch] @ weights - inbound[patch] @ weights
+            peaks[name] = max(peaks[name], float(np.abs(delta).max()))
+    failed = [f'{name}_flash' for name, (_, _, limit) in regions.items() if peaks[name] > limit]
+    summary = ', '.join(f'{name} {peak:.1f}/255' for name, peak in peaks.items())
+    check = dict(name=f'sponza_lantern_{motion}', view='sponza_wall_flicker', env='kloofendal_sun',
+                 oracle='temporal', passed=not failed, failed_checks=failed, peak_delta_8bit=max(peaks.values()),
+                 region_peaks_8bit=peaks, summary=f'Lantern {motion}, peak change over {len(frames)} pairs, {summary}')
+    provenance = build_provenance(exe, setup_path, [command], apex)
+    provenance['cameraPathSHA256'] = file_sha256(path)
+    return check, provenance
 
 
 def _bright_sponza_wall(directory, setup, camera_path, exe):
@@ -194,7 +329,12 @@ def _bright_sponza_wall(directory, setup, camera_path, exe):
                         peak_changed_contrast_8bit=peak_changed_contrast,
                         summary=f'Light 3 at 100, {len(poses)} matched poses, changing-dot contrast '
                                 f'{peak_changed_contrast:.1f}/255, peak change {peak_delta:.1f}/255')
-    return [check, moving_check], build_provenance(exe, setup_path, [held, moving], meta)
+    provenance = build_provenance(exe, setup_path, [held, moving], meta)
+    checks = [check, moving_check]
+    for motion in ('turn', 'walk'):
+        result, provenance[motion] = _lantern_motion(directory / motion, setup, exe, motion)
+        checks.append(result)
+    return checks, provenance
 
 
 def _lantern_floor_shadow(directory, setup, exe):
@@ -266,12 +406,8 @@ def run_wall_flicker(view, directory, scene_cache, exe):
     setup['run'].update(windowWidth=960, windowHeight=540, renderWidth=960, renderHeight=540, fullscreen=False, followWindow=False)
     setup['camera'].update(eye=eye, target=target, verticalFovDegrees=60., aspect=16 / 9)
     setup_path, camera_path = directory / 'wall.zenrender', directory / 'camera.json'
-    keys = []
-    for f in range(1, 74):
-        offset = np.array([.00032, 0., .00008]) * max(0, min(24, f - 12, 60 - f))
-        keys.append(dict(frame=f, eye=(eye + offset).tolist(), target=(target + offset).tolist()))
     write_json(setup_path, setup)
-    write_json(camera_path, {'keys': keys})
+    write_json(camera_path, _strafe_path(eye, target, [.00032, 0., .00008], 12, 60, 73))
     prefix = directory / 'color'
     command = run_zenapp([f'--setup={setup_path}', f'--camera-path={camera_path}', '--frames=73', '--warmup-frames=96',
                           '--fixed-step', '--windowed', '--vsync=0', '--no-ui', '--async-compute=0', '--backend=hardware',
@@ -284,4 +420,6 @@ def run_wall_flicker(view, directory, scene_cache, exe):
         checks.extend(bright_checks)
         floor, provenance['lanternFloor'] = _lantern_floor_shadow(directory / 'floor', setup, exe)
         checks.append(floor)
+        interior, provenance['interiorHistory'] = _interior_history(directory / 'interior', setup, exe)
+        checks.append(interior)
     return checks, provenance

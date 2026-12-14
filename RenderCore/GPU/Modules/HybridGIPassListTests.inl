@@ -5,8 +5,11 @@ bool CompareNodeIds(const RDGNodeMetrics& first, const RDGNodeMetrics& second)
     return first.id < second.id;
 }
 
-// A recorded pass can still be bypassed by its consumer. Count the outputs read through graph versions.
-uint32_t CountPassOutputReads(RenderDevice& device, NameID producerName, NameID consumerName)
+// A recorded pass can still be bypassed. Check the actual dependencies between the two passes.
+uint32_t CountPassDependencies(RenderDevice&       device,
+                               NameID              producerName,
+                               NameID              consumerName,
+                               RDGDependencyReason reason = RDGDependencyReason::eVersionProducer)
 {
     RDG_ID producer, consumer;
     for (const RDGNodeMetrics& node : device.GetRDGMetrics().GetLastSnapshot().nodes)
@@ -20,13 +23,12 @@ uint32_t CountPassOutputReads(RenderDevice& device, NameID producerName, NameID 
             consumer = node.id;
         }
     }
-    uint32_t outputReads = 0;
+    uint32_t dependencies = 0;
     for (const RDGDependency& edge : device.GetCurrentFrameRDG()->GetDependencies())
     {
-        outputReads += uint32_t(edge.source == producer && edge.destination == consumer
-                                && edge.reason == RDGDependencyReason::eVersionProducer);
+        dependencies += uint32_t(edge.source == producer && edge.destination == consumer && edge.reason == reason);
     }
-    return outputReads;
+    return dependencies;
 }
 
 // Live scene-graph passes of one rendered frame in recording order, without uploads and readbacks, as
@@ -44,6 +46,9 @@ std::string CaptureLiveScenePasses(RenderDevice&     device,
     HeapVector<RDGNodeMetrics> nodes;
     for (const RDGNodeMetrics& node : snapshot.nodes)
     {
+        // The blend fixture uses neither volume scattering nor transmission.
+        EXPECT_NE(node.name, "InitializeScattering");
+        EXPECT_NE(node.name, "InitializeRefraction");
         if (node.type != RDGNodeType::eTransferPass)
         {
             nodes.push_back(node);
@@ -90,6 +95,20 @@ std::string CaptureLiveScenePasses(RenderDevice&     device,
     return passes;
 }
 
+bool CheckLiveSceneFrame(RenderDevice& device, RendererServer& server, const RenderView& view, const std::string& expected)
+{
+    bool              submitted = false;
+    std::string       queues;
+    const std::string passes = CaptureLiveScenePasses(device, server, view, submitted, queues);
+    if (submitted)
+    {
+        EXPECT_EQ(passes, expected) << queues;
+        device.WaitForPreviousFrames();
+        device.NextFrame();
+    }
+    return submitted;
+}
+
 // The target frame flow of each GI tier (RenderPipelineHardeningPlan.md, "Final frame flow"): ReLAX
 // denoising at half GI resolution; HW RT with RT pipelines and ReSTIR; Compute with the settled field.
 // Steady-state live passes are pinned in recording order, so a new, removed or reordered pass changes
@@ -130,17 +149,18 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
         ASSERT_NE(depth, nullptr);
         const RenderView  view{color, depth, side, side};
         RDGMetricsOptions metrics;
-        metrics.logging.enabled     = true;
-        metrics.logging.sampleEvery = 1;
-        metrics.logging.minInterval = std::chrono::milliseconds(0);
-        metrics.maxNodeDetails      = kMaxPassListNodes;
+        metrics.logging.enabled      = true;
+        metrics.logging.sampleEvery  = 1;
+        metrics.logging.minInterval  = std::chrono::milliseconds(0);
+        metrics.maxNodeDetails       = kMaxPassListNodes;
+        metrics.includeTransferNodes = true;
         device->GetRDGMetrics().Configure(metrics);
 
         // Steady state of a static scene: shadow maps, the field, voxelization and the radiance cache are
         // current, so only per-frame work is live. HW: ray-traced GI, environment guide, ReSTIR, ReLAX and
         // receiver visibility before deferred lighting. Compute: field trace and ReLAX; map shadows are cached.
         const std::string hardwarePasses =
-            "SkyboxDraw, GBufferFrustumCull, OffScreen, LightOccluders, HybridDownsample, "
+            "GBufferFrustumCull, OffScreen, HybridDownsample, "
             "HybridGuidePrepare, HybridTrace, HybridGuideFinish, ReSTIRTemporal, ReSTIRSpatialDiffuse0, "
             "ReSTIRSpatialReflection0, ReSTIRSpatialDiffuse1, ReSTIRSpatialReflection1, GIDenoisePreblur, "
             "GIDenoiseTemporal, GIDenoiseHistoryFix, "
@@ -148,7 +168,7 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
             "GIDenoiseStabilize, ReceiverVisibilityCoarse, ReceiverVisibility, ForwardBackground, SceneLighting, "
             "ForwardOpaqueDisplay, ForwardHiZ, ForwardCull, ForwardPrefix, ForwardCullScan, ForwardEmit, "
             "ForwardTranslucent, ForwardToneMap";
-        const std::string computePasses = "SkyboxDraw, GBufferFrustumCull, OffScreen, HybridDownsample, HybridTrace, "
+        const std::string computePasses = "GBufferFrustumCull, OffScreen, HybridDownsample, HybridTrace, "
                                           "GIDenoisePreblur, GIDenoiseTemporal, GIDenoiseHistoryFix, GIDenoiseAtrous0, "
                                           "GIDenoiseAtrous1, GIDenoiseAtrous2, HybridReconstruct, GIDenoiseStabilize, "
                                           "ForwardBackground, SceneLighting, ForwardOpaqueDisplay, ForwardHiZ, ForwardCull, "
@@ -161,13 +181,13 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
             "ScreenProbeSpecularSpatial, GlossyTrace, GlossyTemporal, GlossyClamp, GlossyHistoryFix, GlossySpatial, "
             "ScreenProbeGather, ScreenProbeGatherSpecular, "
             "ScreenProbeHistory, GlossyUncovered, ";
-        std::string fillHardware = "WorldCacheLighting, WorldCacheStart, ", fillField = fillHardware;
+        // Hardware seeds each tile in the first trace. Field shading still needs a separate setup.
+        std::string fill = "WorldCacheLighting, WorldCacheStart, ";
         for (uint32_t bounce = 0; bounce < 4; ++bounce)
         {
-            fillHardware += "WorldCacheTraceHits, WorldCacheShade, ";
-            fillField    += "WorldCacheShade, ";
+            fill += "WorldCacheShade, ";
         }
-        std::string nativePasses = "SkyboxDraw, GBufferFrustumCull, OffScreen, LightOccluders, " + fillHardware + nativeGIPasses
+        std::string nativePasses = "GBufferFrustumCull, OffScreen, " + fill + nativeGIPasses
                                  + hardwarePasses.substr(hardwarePasses.find("ReceiverVisibilityCoarse"));
         // The hardware probe trace fuses hit sampling into ScreenProbeProposal, then traces and shades its
         // recorded samples before temporal integration accumulates them. Hardware glossy reflections
@@ -179,9 +199,8 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
         // Hardware probes leave the environment's source tiles to per-pixel shadow rays; ScreenProbeHistory
         // writes both the residual sky history and the composed lit sky output.
         const std::string nativeWithoutSky = nativePasses;
-        nativePasses.insert(nativePasses.find("ScreenProbePrefilter"),
-                            "ScreenProbeSourceSetup, ScreenProbeSourcesCoarse, ScreenProbeSources, ");
-        const std::string nativeComputePasses = "SkyboxDraw, GBufferFrustumCull, OffScreen, " + fillField + nativeGIPasses
+        nativePasses.insert(nativePasses.find("ScreenProbePrefilter"), "ScreenProbeSourcesCoarse, ScreenProbeSources, ");
+        const std::string nativeComputePasses = "GBufferFrustumCull, OffScreen, " + fill + nativeGIPasses
                                               + computePasses.substr(computePasses.find("ForwardBackground"));
         const bool        budgetAvailable     = device->GetGPUMemoryStats().budgetAvailable;
         for (uint32_t tier = 0; tier < 12; ++tier)
@@ -243,7 +262,7 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
             ASSERT_TRUE(submitted);
             if (pixelWorldCache)
             {
-                EXPECT_EQ(CountPassOutputReads(*device, "WorldCacheResolve", "HybridTrace") != 0, budgetAvailable);
+                EXPECT_EQ(CountPassDependencies(*device, "WorldCacheResolve", "HybridTrace") != 0, budgetAvailable);
                 server.RequestDeferredLightingRenderer()->SetDeterministicGuideCapture(true);
             }
             device->WaitForPreviousFrames();
@@ -252,19 +271,27 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
             ASSERT_TRUE(submitted);
             if (pixelWorldCache)
             {
-                EXPECT_EQ(CountPassOutputReads(*device, "WorldCacheResolve", "HybridTrace") != 0, budgetAvailable);
+                EXPECT_EQ(CountPassDependencies(*device, "WorldCacheResolve", "HybridTrace") != 0, budgetAvailable);
             }
             if (native && budgetAvailable)
             {
+                if (hardware && !diffuseOnly)
+                {
+                    // Each counter is reset before its first atomic update.
+                    constexpr RDGDependencyReason update = RDGDependencyReason::eWriteAfterWrite;
+                    EXPECT_EQ(CountPassDependencies(*device, "GlossyResetArgs", "GlossyTraceHits", update), 2u);
+                    // Both primary and direct records must reach the continuation shader.
+                    EXPECT_EQ(CountPassDependencies(*device, "GlossyTraceHits", "GlossyBounce"), 2u);
+                }
                 if (temporal)
                 {
                     // Both diffuse signals and the gathered probe noise feed pixel history before scene lighting.
-                    EXPECT_EQ(CountPassOutputReads(*device, "ScreenProbeGather", "ScreenProbeHistory"), 3u);
-                    EXPECT_EQ(CountPassOutputReads(*device, "ScreenProbeHistory", "SceneLighting"), 2u);
+                    EXPECT_EQ(CountPassDependencies(*device, "ScreenProbeGather", "ScreenProbeHistory"), 3u);
+                    EXPECT_EQ(CountPassDependencies(*device, "ScreenProbeHistory", "SceneLighting"), 2u);
                 }
                 else
                 {
-                    EXPECT_GE(CountPassOutputReads(*device, "ScreenProbeGather", "SceneLighting"), 2u);
+                    EXPECT_GE(CountPassDependencies(*device, "ScreenProbeGather", "SceneLighting"), 2u);
                 }
             }
             device->WaitForPreviousFrames();
@@ -291,7 +318,7 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                 if (budgetAvailable)
                 {
                     expected.insert(expected.find(hardware ? "HybridGuidePrepare" : "HybridTrace"),
-                                    (hardware ? fillHardware : fillField) + "WorldCacheResolve, ");
+                                    fill + "WorldCacheResolve, ");
                 }
                 EXPECT_EQ(hybrid->GetWorldCacheCapacity() != 0u, budgetAvailable);
                 EXPECT_EQ(hybrid->GetScreenProbeCount(), 0u);
@@ -325,13 +352,6 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                     expected.replace(expected.find(previous), previous.size(),
                                      "ScreenProbeHistory, ScreenProbeGatherSpecularRough, ScreenProbeGatherSpecularGlossy, ");
                 }
-                if (hardware && device->GetGPUInfo().rayTracing.indirect)
-                {
-                    const std::string_view uncovered = "GlossyUncovered, ";
-                    expected.insert(
-                        expected.find(uncovered) + uncovered.size(),
-                        "GlossyEdgeCoverage, GlossyEdgeShadeHits, GlossyEdgeBounce, GlossyEdgeCombine, GlossyUncoveredEdges, ");
-                }
             }
             EXPECT_EQ(second, expected) << queues;
             if (tier == 2u && budgetAvailable)
@@ -343,21 +363,26 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                     device->WaitForPreviousFrames();
                     device->NextFrame();
                 }
-                const std::string settledPasses = CaptureLiveScenePasses(*device, server, view, submitted, queues);
-                ASSERT_TRUE(submitted);
-                device->WaitForPreviousFrames();
-                device->NextFrame();
                 std::string settledExpected = expected;
                 settledExpected.erase(settledExpected.find("GlossyClamp, "), std::string_view("GlossyClamp, ").size());
-                EXPECT_EQ(settledPasses, settledExpected) << queues;
-                // A lighting change invalidates the stationary glossy streak and re-enables GlossyClamp immediately.
+                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, settledExpected));
+
+                // A light edit restarts GlossyClamp and rebuilds only the occluder table.
                 light.intensity = 1.5f;
                 ASSERT_TRUE(fixture.scene->GetLights().Update(lightId, light));
-                const std::string editedPasses = CaptureLiveScenePasses(*device, server, view, submitted, queues);
-                ASSERT_TRUE(submitted);
-                device->WaitForPreviousFrames();
-                device->NextFrame();
-                EXPECT_EQ(editedPasses, expected) << queues;
+                std::string editedExpected = expected;
+                editedExpected.insert(editedExpected.find("WorldCacheLighting"), "LightOccluders, ");
+                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, editedExpected));
+                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, expected));
+
+                // Rotating the environment changes source directions but leaves the light occluders intact.
+                ASSERT_TRUE(fixture.scene->SetEnvironmentLighting(.5f, 45, true, false));
+                std::string rotatedExpected = expected;
+                rotatedExpected.insert(rotatedExpected.find("ScreenProbeSourcesCoarse"), "ScreenProbeSourceSetup, ");
+                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, rotatedExpected));
+                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, expected));
+
+                ASSERT_TRUE(fixture.scene->SetEnvironmentLighting(.5f, 0, true, false));
                 light.intensity = 1.0f;
                 ASSERT_TRUE(fixture.scene->GetLights().Update(lightId, light));
             }
