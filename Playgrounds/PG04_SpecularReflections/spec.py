@@ -17,6 +17,7 @@ from common import (
     DEFAULT_ZENAPP,
     KLOOFENDAL_HDR,
     STUDIO_HDR,
+    build_provenance,
     cook_gltf,
     make_base_setup,
     read_json,
@@ -24,10 +25,11 @@ from common import (
     write_json,
 )
 from metrics import MITSUBA_REF_THRESHOLDS
-from playground_base import ViewSpec, build_views_references, evaluate_view
+from playground_base import ViewSpec, build_views_references, capture_view_zenapp, evaluate_view
 from Playgrounds.Generators.gltf_util import (
     GltfBuilder,
     box_mesh,
+    data_uri_png,
     make_checker_texture,
     make_cobble_normal_texture,
     make_light_entry,
@@ -232,6 +234,37 @@ def build_references(
     )
 
 
+def _horizon_view(out: Path) -> ViewSpec:
+    """Split a uniform metal plane at the glossy lattice without changing the material."""
+    out.mkdir(parents=True, exist_ok=True)
+    width, height = 640, 360
+    b = GltfBuilder('horizon')
+    # A 60 degree tilt puts the reflected axis below the triangle plane.
+    normal = np.full((4, 4, 4), [0.5 + np.sqrt(3) / 4, 0.5, 0.75, 1.0], dtype=np.float32)
+    material = b.add_material('metal', {
+        'pbrMetallicRoughness': {'metallicFactor': 1.0, 'roughnessFactor': 0.3},
+        'normalTexture': {'index': b.add_texture('tilt', data_uri_png(normal))},
+    })
+    # At z=2 the frustum spans two world units vertically. The separate node
+    # in the even center column has no sample on the odd-column receiver grid.
+    dx = 2.0 / height
+    for name, left, right in [('left', -1, 0), ('strip', 0, dx), ('right', dx, 1)]:
+        b.add_mesh_node(name, quad_mesh([left, -1, 0], [right, -1, 0], [right, 1, 0], [left, 1, 0]), material)
+    gltf = b.save(out, 'horizon')
+    package = cook_gltf(gltf, out / 'horizon.zenasset')
+    _, _, norm = load_gltf_primitives(gltf)
+    sky = write_half_float_cube(out / 'white.ktx', np.ones((6, 32, 32, 4), dtype=np.float32))
+    setup = make_base_setup(
+        gltf_path=gltf, package_path=package, norm_center=norm['center'], norm_scale=norm['scale'],
+        env_path=sky, eye=to_normalized([0, 0, 2], norm), target=to_normalized([0, 0, 0], norm),
+        lights=[], width=width, height=height, fov_degrees=float(np.degrees(2 * np.arctan(0.5))),
+    )
+    path = out / 'horizon.zenrender'
+    write_json(path, setup)
+    return ViewSpec(view_id='horizon', env_id='white', setup_path=path, gltf_path=gltf,
+                    width=width, height=height, frames=16)
+
+
 def run_verify(
     *,
     run_dir: Path,
@@ -261,6 +294,23 @@ def run_verify(
         )
         all_checks.extend(checks)
         provs[f'{v.view_id}__{v.env_id}'] = prov
+
+    if not view_filter or view_filter in 'horizon__white':
+        view = _horizon_view(scene_dir(scene_cache) / 'horizon')
+        for backend in ('hardware', 'compute'):
+            out = run_dir / PLAYGROUND_ID / 'horizon' / backend
+            _, linear, meta, cmd = capture_view_zenapp(view, out, exe=exe, backend=backend)
+            if linear is None:
+                raise RuntimeError('Horizon continuity requires linear RGB')
+            x, y = view.width // 2, view.height // 2
+            left, strip, right = linear[y - 16:y + 16, x - 1:x + 2].mean(axis=(0, 2))
+            covered = float((left + right) * 0.5)
+            # Coverage alone cannot restore the full white sky or extinguish the lobe.
+            passed = bool(0 < covered < 0.2 and 0 < strip < 0.2 and abs(strip - covered) < 0.02)
+            all_checks.append(dict(name=f'horizon_{backend}', view='horizon', env='white', oracle='analytic',
+                                   passed=passed, failed_checks=[] if passed else ['horizon_continuity'],
+                                   summary=f'Linear reflection, covered {covered:.4f}, uncovered {strip:.4f}'))
+            provs[f'horizon_{backend}'] = build_provenance(exe, view.setup_path, [cmd], meta)
 
     return {
         'id': PLAYGROUND_ID,

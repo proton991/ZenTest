@@ -176,9 +176,9 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
 
         const std::string nativeGIPasses =
             "WorldCacheResolve, ScreenProbePlacement, ScreenProbeAdaptive, ScreenProbeProposal, "
-            "ScreenProbeTrace, ScreenProbeTemporal, ScreenProbeSpatialHorizontal, ScreenProbeSpatial, ScreenProbeSpread, "
+            "ScreenProbeTrace, ScreenProbeTemporal, ScreenProbeSpatialHorizontal, ScreenProbeSpatialVertical, ScreenProbeSpread, "
             "ScreenProbePrefilter, "
-            "ScreenProbeSpecularSpatial, GlossyTrace, GlossyTemporal, GlossyClamp, GlossyHistoryFix, GlossySpatial, "
+            "ScreenProbeSpecularSpatial, GlossyTrace, GlossyTemporal, GlossyClamp, GlossyFilterHorizontal, GlossyFilterVertical, "
             "ScreenProbeGather, ScreenProbeGatherSpecular, "
             "ScreenProbeHistory, GlossyUncovered, ";
         // Hardware seeds each tile in the first trace. Field shading still needs a separate setup.
@@ -203,19 +203,23 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
         const std::string nativeComputePasses = "GBufferFrustumCull, OffScreen, " + fill + nativeGIPasses
                                               + computePasses.substr(computePasses.find("ForwardBackground"));
         const bool        budgetAvailable     = device->GetGPUMemoryStats().budgetAvailable;
-        for (uint32_t tier = 0; tier < 12; ++tier)
+        for (uint32_t tier = 0; tier < 14; ++tier)
         {
             // A movable light is an ordinary light for GI; screen probes do not run a separate world-cache prior pass.
-            const bool gather       = tier == 11;
-            const bool movableLight = tier == 10;
+            const bool gather       = tier == 13;
+            const bool movableLight = tier == 12;
             if (movableLight)
             {
                 light.movable = true;
                 ASSERT_TRUE(fixture.scene->GetLights().Update(lightId, light));
             }
-            const bool noSky           = tier == 8;
-            const bool temporal        = tier != 9;
-            const bool hardware        = tier < 3 || tier >= 7;
+            const bool noSky = tier == 8;
+            // Exercise both direct resolves with and without temporal accumulation.
+            const bool temporalOnly    = tier == 10;
+            const bool unfilteredField = tier == 11;
+            const bool temporal        = tier != 9 && !unfilteredField;
+            const bool spatial         = !temporalOnly && !unfilteredField;
+            const bool hardware        = tier < 3 || (tier >= 7 && !unfilteredField);
             const bool native          = tier == 1 || tier == 2 || tier == 4 || tier == 5 || (tier >= 8 && !gather);
             const bool pixelWorldCache = tier == 6 || tier == 7 || gather;
             const bool diffuseOnly     = tier == 1 || tier == 5;
@@ -228,6 +232,7 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
             settings.cone.worldRadianceCache     = native || pixelWorldCache;
             settings.cone.screenProbeGI          = native;
             settings.cone.temporal               = temporal;
+            settings.cone.filter                 = spatial;
             settings.cone.worldCacheSeed         = movableLight;
             settings.cone.specularOcclusion      = !diffuseOnly;
             settings.cone.environmentLighting    = !noSky;
@@ -279,9 +284,26 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                 {
                     // Each counter is reset before its first atomic update.
                     constexpr RDGDependencyReason update = RDGDependencyReason::eWriteAfterWrite;
-                    EXPECT_EQ(CountPassDependencies(*device, "GlossyResetArgs", "GlossyTraceHits", update), 2u);
+                    EXPECT_EQ(CountPassDependencies(*device, "ScreenProbeResetArgs", "GlossyTraceHits", update), 2u);
                     // Both primary and direct records must reach the continuation shader.
                     EXPECT_EQ(CountPassDependencies(*device, "GlossyTraceHits", "GlossyBounce"), 2u);
+                }
+                if (!spatial)
+                {
+                    EXPECT_GE(CountPassDependencies(*device, "ScreenProbeResolve", "ScreenProbeGather"), 1u);
+                }
+                if (!diffuseOnly)
+                {
+                    const NameID resolve = spatial ? "GlossyFilterHorizontal" : "GlossyResolve";
+                    const NameID source  = temporal ? "GlossyClamp" : "GlossyTemporal";
+                    EXPECT_GE(CountPassDependencies(*device, source, resolve), 1u);
+                    if (spatial)
+                    {
+                        EXPECT_EQ(CountPassDependencies(*device, "GlossyFilterHorizontal", "GlossyFilterVertical"), 1u);
+                    }
+                    const NameID output   = spatial ? "GlossyFilterVertical" : "GlossyResolve";
+                    const NameID consumer = temporal ? "ScreenProbeGatherSpecularGlossy" : "ScreenProbeGatherSpecular";
+                    EXPECT_GE(CountPassDependencies(*device, output, consumer), 1u);
                 }
                 if (temporal)
                 {
@@ -336,6 +358,14 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                 expected.erase(expected.find("ScreenProbeHistory, "), std::string_view("ScreenProbeHistory, ").size());
                 expected.erase(expected.find("GlossyClamp, "), std::string_view("GlossyClamp, ").size());
             }
+            if (!spatial)
+            {
+                constexpr std::string_view probeAxes =
+                    "ScreenProbeSpatialHorizontal, ScreenProbeSpatialVertical, ScreenProbeSpread, ";
+                expected.replace(expected.find(probeAxes), probeAxes.size(), "ScreenProbeResolve, ");
+                constexpr std::string_view axes = "GlossyFilterHorizontal, GlossyFilterVertical, ";
+                expected.replace(expected.find(axes), axes.size(), "GlossyResolve, ");
+            }
             if (diffuseOnly)
             {
                 const size_t firstSpecular = expected.find("ScreenProbePrefilter");
@@ -354,9 +384,10 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                 }
             }
             EXPECT_EQ(second, expected) << queues;
-            if (tier == 2u && budgetAvailable)
+            if ((tier == 2u || temporalOnly) && budgetAvailable)
             {
-                // After kGlossyHistoryFrames (12) consecutive stationary frames, GlossyClamp becomes a no-op and is skipped.
+                // A young estimate can still need the clamp even with spatial filtering.
+                // The complete history becomes eligible for skipping it after a held view.
                 for (uint32_t extra = 0; extra < 4; ++extra)
                 {
                     ASSERT_EQ(server.DispatchRenderWorkloads(view), RenderFrameResult::eSubmitted);
@@ -366,7 +397,9 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                 std::string settledExpected = expected;
                 settledExpected.erase(settledExpected.find("GlossyClamp, "), std::string_view("GlossyClamp, ").size());
                 ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, settledExpected));
-
+            }
+            if (tier == 2u && budgetAvailable)
+            {
                 // A light edit restarts GlossyClamp and rebuilds only the occluder table.
                 light.intensity = 1.5f;
                 ASSERT_TRUE(fixture.scene->GetLights().Update(lightId, light));

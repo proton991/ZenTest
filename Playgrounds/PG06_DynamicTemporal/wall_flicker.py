@@ -199,6 +199,7 @@ def _lantern_motion(directory, setup, exe, motion):
     """Revisit identical views of thin receivers under the lantern from opposite directions."""
     directory.mkdir(exist_ok=True)
     setup = deepcopy(setup)
+    history_frames = 32
     approach = range(167, 172)
     if motion == 'turn':
         eye = [.217, -.177, -.116]
@@ -208,11 +209,17 @@ def _lantern_motion(directory, setup, exe, motion):
             yaw, pitch = math.radians(8 + 1.25 * step), math.radians(8 + 2 * step)
             direction = [math.cos(yaw) * math.cos(pitch), math.sin(pitch), math.sin(yaw) * math.cos(pitch)]
             keys.append(dict(frame=frame, eye=eye, target=[x + d for x, d in zip(eye, direction)]))
+        # The first frame back can pass while the metal rim stays dark for an entire history window.
+        keys.append(dict(keys[-1], frame=198 + history_frames))
         camera_path = {'keys': keys}
         # Compare the held rough reflection with the first observation on return, then
         # check a near-perpendicular door edge and a silhouette with bright probe history.
         regions = {'doorway': (approach, np.s_[856:1040, 760:975], 255. / 3),
                    'bevel': (approach, np.s_[1024:1072, 320:380], 64.),
+                   # Subpixel motion crosses a second surface at the ceiling trim and window frame.
+                   # At normal GI intensity these contacts flashed by 35–38 levels on the return.
+                   'window_contact': ((150,), np.s_[9:22, 1143:1156], 32.),
+                   'trim_contact': ((152,), np.s_[231:244, 761:774], 32.),
                    'rough_reflection': ((150,), np.s_[223:239, 1165:1181], 64.),
                    'door_edge': ((156,), np.s_[606:622, 1043:1059], 64.),
                    'silhouette': ((159,), np.s_[500:516, 1000:1016], 64.),
@@ -236,14 +243,16 @@ def _lantern_motion(directory, setup, exe, motion):
         raise ValueError(f'Unknown lantern motion {motion}')
     start = camera_path['keys'][0]
     setup['camera'].update(eye=start['eye'], target=start['target'], verticalFovDegrees=70.)
-    setup['rendering']['gi']['cone'].update(historyFrames=32, anchoredProbeHistoryFrames=32)
+    setup['rendering']['gi']['cone'].update(historyFrames=history_frames, anchoredProbeHistoryFrames=history_frames)
     setup_path, path, prefix = directory / f'{motion}.zenrender', directory / 'camera.json', directory / 'color'
     write_json(setup_path, setup)
     write_json(path, camera_path)
     frames = sorted({f for pairs, _, _ in regions.values() for f in pairs})
     captures = sorted([*frames, 174, *(348 - f for f in frames)])
+    if motion == 'turn':
+        captures.append(camera_path['keys'][-1]['frame'])
     frame_list = ','.join(map(str, captures))
-    command = run_zenapp([f'--setup={setup_path}', f'--camera-path={path}', '--frames=198', '--warmup-frames=128',
+    command = run_zenapp([f'--setup={setup_path}', f'--camera-path={path}', f'--frames={captures[-1]}', '--warmup-frames=128',
                           '--fixed-step', '--windowed', '--vsync=0', '--no-ui', '--async-compute=0', '--backend=hardware',
                           f'--capture={prefix}', f'--capture-frames={frame_list}'], directory / 'zenapp.log', exe=exe)
     _, apex = _native_pixels(prefix, 174)
@@ -257,12 +266,20 @@ def _lantern_motion(directory, setup, exe, motion):
         if pose != tuple(last['projectionViewBits']) or pose in poses:
             raise ValueError(f'Invalid matched {motion} at frame {frame}')
         poses.add(pose)
+        if motion == 'turn' and frame == 150:
+            held, meta = _native_pixels(prefix, captures[-1])
+            if tuple(meta['projectionViewBits']) != pose:
+                raise ValueError('Lantern rim recovery requires the original camera pose.')
+            rim = np.s_[167:180, 1163:1176]
+            peaks['rim_recovery'] = float(np.abs(outbound[rim] @ weights - held[rim] @ weights).max())
         for name, (pairs, patch, _) in regions.items():
             if frame not in pairs:
                 continue
             delta = outbound[patch] @ weights - inbound[patch] @ weights
             peaks[name] = max(peaks[name], float(np.abs(delta).max()))
     failed = [f'{name}_flash' for name, (_, _, limit) in regions.items() if peaks[name] > limit]
+    if motion == 'turn' and peaks['rim_recovery'] > 32.:
+        failed.append('rim_recovery')
     summary = ', '.join(f'{name} {peak:.1f}/255' for name, peak in peaks.items())
     check = dict(name=f'sponza_lantern_{motion}', view='sponza_wall_flicker', env='kloofendal_sun',
                  oracle='temporal', passed=not failed, failed_checks=failed, peak_delta_8bit=max(peaks.values()),

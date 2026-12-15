@@ -52,6 +52,7 @@ def capture_view_zenapp(
     out_dir: Path,
     *,
     exe: Path = DEFAULT_ZENAPP,
+    backend: str = 'hardware',
 ) -> tuple[np.ndarray, np.ndarray | None, dict[str, Any], list[str]]:
     out_dir.mkdir(parents=True, exist_ok=True)
     prefix = out_dir / f'{view.view_id}__{view.env_id}'
@@ -61,7 +62,7 @@ def capture_view_zenapp(
         '--windowed',
         f'--width={view.width}',
         f'--height={view.height}',
-        '--backend=hardware',
+        f'--backend={backend}',
         '--gi-method=screen-probes',
         '--no-ui',
         '--vsync=0',
@@ -76,7 +77,7 @@ def capture_view_zenapp(
     cmd = run_zenapp(args, out_dir / f'{view.view_id}__{view.env_id}.zenapp.log', exe=exe)
     ppm = Path(f'{prefix}.frame-{view.frames}.ppm')
     srgb_u8, linear, meta = load_capture_pair(ppm)
-    if meta.get('backend') != 'hardware' or meta.get('tierFallback'):
+    if meta.get('backend') != backend or meta.get('tierFallback'):
         raise RuntimeError(
             f'{view.view_id}/{view.env_id}: unexpected backend={meta.get("backend")} tierFallback={meta.get("tierFallback")}'
         )
