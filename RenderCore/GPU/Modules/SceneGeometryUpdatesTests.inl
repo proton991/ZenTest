@@ -31,6 +31,47 @@ void ExpectSceneTriangleRange(const RenderScene& scene, uint32_t instance, uint3
     EXPECT_EQ(range.committedMask, mask);
 }
 
+TEST_P(RasterComputeGPUTest, MaterialUploadsSkipOnlyMatchingDefaultMaps)
+{
+    sg::Scene source;
+    source.LoadDefaultTextures(0);
+    const sg::Scene::DefaultTextures defaults = source.GetDefaultTextures();
+    for (sg::Texture* texture :
+         {defaults.pBaseColor, defaults.pMetallicRoughness, defaults.pNormal, defaults.pEmissive, defaults.pOcclusion})
+    {
+        source.AddComponent(UniquePtr<sg::Texture>(texture));
+    }
+
+    UniquePtr<sg::Material> material = MakeUnique<sg::Material>("defaults");
+    material->data.bcTexIndex        = static_cast<int>(defaults.pBaseColor->index);
+    material->data.mrTexIndex        = static_cast<int>(defaults.pMetallicRoughness->index);
+    material->data.emissiveTexIndex  = static_cast<int>(defaults.pEmissive->index);
+    material->data.occlusionTexIndex = static_cast<int>(defaults.pOcclusion->index);
+    const sg::MaterialData authored  = material->data;
+    source.AddComponent(std::move(material));
+
+    SceneData data{};
+    data.pScene = &source;
+    RenderScene scene(device, data);
+    scene.LoadSceneMaterials();
+    scene.LoadSceneTextures();
+    ASSERT_EQ(scene.GetMaterialsData().size(), 1u);
+    const sg::MaterialData& uploaded = scene.GetMaterialsData()[0];
+    EXPECT_EQ(uploaded.bcTexIndex, -1);
+    EXPECT_EQ(uploaded.mrTexIndex, -1);
+    EXPECT_EQ(uploaded.emissiveTexIndex, -1);
+    EXPECT_EQ(uploaded.occlusionTexIndex, -1);
+
+    // The occlusion default is red, so it is only neutral in its own slot.
+    sg::MaterialData edited = authored;
+    edited.bcTexIndex       = authored.occlusionTexIndex;
+    EXPECT_TRUE(scene.UpdateMaterial(0, edited));
+    EXPECT_EQ(uploaded.bcTexIndex, edited.bcTexIndex);
+    EXPECT_TRUE(scene.UpdateMaterial(0, authored));
+    EXPECT_EQ(uploaded.bcTexIndex, -1);
+    scene.Destroy();
+}
+
 TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPoseUpdates)
 {
     device->GetShaderProgramManager().StoreProgram(

@@ -497,7 +497,10 @@ TEST(VoxelGIRuntimeSettings, OptimalConfigurationFollowsCapabilityAndKeepsConten
 {
     VoxelGIRuntimeSettings requested;
     requested.cone.samplingPhase              = 3;
+    requested.cone.worldCacheBudgetMiB        = 384;
     requested.cone.anchoredProbeHistoryFrames = 16;
+    requested.cone.fastProbeGather            = true;
+    requested.cone.sampleLocalLights          = true;
     requested.cone.indirectIntensity          = 2.0f;
     requested.cone.reflections                = VoxelGISettings::Reflections::Off;
     requested.cone.shadows                    = false;
@@ -533,7 +536,10 @@ TEST(VoxelGIRuntimeSettings, OptimalConfigurationFollowsCapabilityAndKeepsConten
         EXPECT_EQ(GetGIShadows(settings.cone), GIShadows::RayTracedReuse);
         EXPECT_EQ(settings.cone.indirectIntensity, 2.0f);
         EXPECT_EQ(settings.cone.samplingPhase, 3u);
+        EXPECT_EQ(settings.cone.worldCacheBudgetMiB, 384u);
         EXPECT_EQ(settings.cone.anchoredProbeHistoryFrames, 16u);
+        EXPECT_TRUE(settings.cone.fastProbeGather);
+        EXPECT_TRUE(settings.cone.sampleLocalLights);
         EXPECT_EQ(settings.cone.reflections, VoxelGISettings::Reflections::Off);
         EXPECT_FALSE(settings.cone.shadows);
         EXPECT_TRUE(ValidateVoxelGIRuntimeSettings(settings));
@@ -673,6 +679,8 @@ TEST(VoxelGIRuntimeSettings, EveryCombinationRoundTripsThroughEngineConfigAndZen
                     settings.cone.indirectIntensity          = 0.75f;
                     settings.cone.antiFirefly                = denoiser != 0;
                     settings.cone.anchoredProbeHistoryFrames = (method + shadows) % 2u == 0u ? 32u : 16u;
+                    settings.cone.fastProbeGather            = shadows != 0u;
+                    settings.cone.sampleLocalLights          = shadows != 0u;
                     EXPECT_EQ(GetGIMethod(settings.cone), static_cast<GIMethod>(method));
                     EXPECT_EQ(GetGITracing(settings.cone), static_cast<GITracing>(tracing));
                     EXPECT_EQ(GetGIDenoiser(settings.cone), static_cast<GIDenoiser>(denoiser));
@@ -706,7 +714,10 @@ TEST(VoxelGIRuntimeSettings, EveryCombinationRoundTripsThroughEngineConfigAndZen
     VoxelGIRuntimeSettings optimal;
     ASSERT_TRUE(ApplyVoxelGIPreset(VoxelGIPreset::Optimal, optimal));
     optimal.cone.emissiveLighting           = false;
+    optimal.cone.worldCacheBudgetMiB        = 0;
     optimal.cone.anchoredProbeHistoryFrames = 128u;
+    optimal.cone.fastProbeGather            = true;
+    optimal.cone.sampleLocalLights          = true;
     const std::string text                  = FormatGIConfig(optimal, false);
     EXPECT_NE(text.find("voxel_gi_preset=optimal\n"), std::string::npos);
     EXPECT_NE(text.find("voxel_gi_enabled=false\n"), std::string::npos);

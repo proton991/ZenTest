@@ -181,6 +181,11 @@ TEST_F(LightingBackendControlsTest, ScreenProbesOnlyShowTheirActiveControls)
     EXPECT_EQ(text.find("GI resolution"), std::string::npos);
     EXPECT_EQ(text.find("Spatial reuse"), std::string::npos);
     EXPECT_EQ(text.find("Reuse neighbors"), std::string::npos);
+
+    rc::SetGITracing(settings, rc::GITracing::Compute);
+    text = Draw(settings, false);
+    EXPECT_NE(text.find("Fast probe gather"), std::string::npos);
+    EXPECT_EQ(text.find("Sample local lights"), std::string::npos);
 }
 
 // A method the active tier cannot run says what renders instead.
@@ -223,7 +228,11 @@ TEST_F(LightingBackendControlsTest, OptimalShowsTheResolvedChoice)
     gpu.rayTracing                       = {true, false, RHIShaderInvocationReorder::eNone, 32, 32, 64, 4096, 2, 1048576, 32};
     rc::VoxelGIRuntimeSettings effective = settings;
     rc::ResolveVoxelGIAutomaticProvider(effective, gpu);
-    const std::string text = Draw(settings, true, "", &effective);
+    // The panel must show a pending sampling edit even before the next renderer snapshot.
+    settings.cone.sampleLocalLights = true;
+    const std::string text          = Draw(settings, true, "", &effective);
+    EXPECT_NE(text.find("[x] Sample local lights"), std::string::npos);
+    EXPECT_NE(text.find("[ ] Fast probe gather"), std::string::npos);
     EXPECT_NE(text.find("Chosen for this GPU at startup: Screen probes + world cache / Hardware RT pipeline"),
               std::string::npos);
     EXPECT_NE(text.find("All combinations"), std::string::npos);

@@ -268,6 +268,25 @@ protected:
             EXPECT_EQ(views[binding]->GetSubResourceRange().layerCount, 1u);
             EXPECT_NE(views[binding]->GetTexture(), views[binding + 4]->GetTexture());
         }
+        Vec4 values[162];
+        ASSERT_NO_FATAL_FAILURE(SampleViews(views, anisotropic, values));
+        for (uint32_t sample = 0; sample < 72; ++sample)
+        {
+            for (uint32_t channel = 0; channel < 4; ++channel)
+            {
+                ASSERT_TRUE(std::isfinite(values[sample][channel]));
+                EXPECT_EQ(values[sample][channel], values[sample + 72][channel]);
+            }
+        }
+        EXPECT_NE(values[0].x, values[36].x); // Distinct layers must actually be sampled.
+        for (uint32_t sample = 0; sample < 18; ++sample)
+        {
+            EXPECT_EQ(values[sample], values[144 + sample]);
+        }
+    }
+
+    void SampleViews(const HeapVector<RHITextureView*>& views, bool anisotropic, Vec4 (&values)[162])
+    {
         RHIBuffer* output   = Buffer(false);
         RHIBuffer* readback = Buffer(true);
         ASSERT_NE(output, nullptr);
@@ -291,22 +310,8 @@ protected:
         device->WaitForIdle();
         const uint8_t* mapped = readback->Map();
         ASSERT_NE(mapped, nullptr);
-        Vec4 values[162];
         std::memcpy(values, mapped, sizeof(values));
         readback->Unmap();
-        for (uint32_t sample = 0; sample < 72; ++sample)
-        {
-            for (uint32_t channel = 0; channel < 4; ++channel)
-            {
-                ASSERT_TRUE(std::isfinite(values[sample][channel]));
-                EXPECT_EQ(values[sample][channel], values[sample + 72][channel]);
-            }
-        }
-        EXPECT_NE(values[0].x, values[36].x); // Distinct layers must actually be sampled.
-        for (uint32_t sample = 0; sample < 18; ++sample)
-        {
-            EXPECT_EQ(values[sample], values[144 + sample]);
-        }
         graph.Reset();
     }
 
@@ -317,6 +322,60 @@ protected:
     HeapVector<RHITexture*>    images;
     HeapVector<RHIBuffer*>     buffers;
 };
+
+TEST_P(ArraySceneTextureIntegrationTest, PackedMaterialChannelsPreserveFilteredRGBAAndSharedBindings)
+{
+    ASSERT_TRUE(device->PrepareForSceneReplacement());
+    sg::Scene source;
+    // Two compactable maps and two maps with a single disqualifying texel.
+    // The reference pair also has sRGB views, so its linear uploads stay RGBA.
+    SharedPtr<asset::ImagePixels, MultiThreadCounter> pixels[6];
+    for (uint32_t index = 0; index < 6; ++index)
+    {
+        pixels[index]             = MakeShared<asset::ImagePixels, MultiThreadCounter>();
+        asset::ImagePixels& image = *pixels[index];
+        image.width = image.height = 4;
+        image.format               = asset::Format::R8G8B8A8_UNORM;
+        for (uint32_t texel = 0; texel < 16; ++texel)
+        {
+            image.bytes.push_back(index == 2 && texel == 15 ? 1 : 0);
+            image.bytes.push_back(uint8_t(32 + 12 * texel));
+            image.bytes.push_back(index % 2 == 0 ? 0 : uint8_t(192 - 8 * texel));
+            image.bytes.push_back(index == 3 && texel == 15 ? 254 : 255);
+        }
+    }
+    for (uint32_t binding = 0; binding < 9; ++binding)
+    {
+        UniquePtr<sg::Texture> texture = MakeUnique<sg::Texture>("material_channels");
+        texture->width = texture->height = 4;
+        texture->pixels                  = pixels[binding < 6 ? binding : binding == 8 ? 0 : binding - 2];
+        texture->format = binding == 6 || binding == 7 ? asset::Format::R8G8B8A8_SRGB : asset::Format::R8G8B8A8_UNORM;
+        source.AddComponent(std::move(texture));
+    }
+    HeapVector<RHITextureView*> views;
+    textures->LoadSceneTextures(&source, views);
+    ASSERT_EQ(views.size(), 9u);
+    for (uint32_t index = 0; index < 8; ++index)
+    {
+        ASSERT_NE(views[index], nullptr);
+        images.push_back(views[index]->GetTexture());
+    }
+    EXPECT_EQ(views[0]->GetFormat(), DataFormat::eR8UNORM);
+    EXPECT_EQ(views[1]->GetFormat(), DataFormat::eR8G8UNORM);
+    for (uint32_t index = 2; index < 6; ++index)
+    {
+        EXPECT_EQ(views[index]->GetFormat(), DataFormat::eR8G8B8A8UNORM);
+    }
+    ASSERT_EQ(views[8], views[0]);
+    Vec4 values[162];
+    ASSERT_NO_FATAL_FAILURE(SampleViews(views, false, values));
+    EXPECT_GT(values[18].b, 0.0f);
+    EXPECT_NE(values[0].g, values[6].g);
+    for (uint32_t sample = 0; sample < 36; ++sample)
+    {
+        EXPECT_EQ(values[sample], values[sample + 72]) << sample;
+    }
+}
 
 TEST_P(ArraySceneTextureIntegrationTest, PackedLayerViewsMatchStandaloneSamplingAcrossFormatsAndMips)
 {

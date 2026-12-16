@@ -3,6 +3,7 @@
 #include "Editor/Model/EditorLog.h"
 #include "Editor/Model/EditorPreferences.h"
 #include "Editor/Model/EditorSelection.h"
+#include "Editor/Model/SceneProcessingState.h"
 #include "Editor/Model/FeatureGraphDocument.h"
 #include "Editor/Model/EditorText.h"
 #include "Editor/Model/ViewAxes.h"
@@ -1451,6 +1452,62 @@ TEST(EditorLog, IndependentViewCopiesOnlyNewEntriesAndKeepsClearLocal)
     EXPECT_EQ(view.front().text, "52");
     EXPECT_EQ(view.back().text, "2099");
 }
+TEST(EditorModel, DefaultSourceOpenCompressesTexturesAndKeepsReferenceCacheSeparate)
+{
+    const std::filesystem::path directory = MakeSettingsDirectory("source-texture-profiles");
+    const std::filesystem::path path      = directory / "surface.obj";
+    std::ofstream(path)
+        << "mtllib surface.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl paint\nf 1/1 2/2 3/3\n";
+    std::ofstream(directory / "surface.mtl") << "newmtl paint\nmap_Kd paint.tga\n";
+    {
+        // Opaque 8x8 white makes each mip exactly representable in BC7.
+        constexpr char header[18] = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 8, 0, 24, 32};
+        std::ofstream  texture(directory / "paint.tga", std::ios::binary);
+        texture.write(header, sizeof(header)) << std::string(8 * 8 * 3, char(0xff));
+        ASSERT_TRUE(texture.good());
+    }
+    asset::SceneImportRequest request{path.string()};
+    request.retainCanonicalAsset       = false;
+    request.cacheDirectory             = (directory / "cache").string();
+    request.directoryCache             = true;
+    const asset::SceneLoadResult first = asset::LoadSourceScene(request);
+    ASSERT_TRUE(first.scene) << first.error;
+    ASSERT_FALSE(first.cacheHit);
+    const SceneProcessingSettings defaults;
+    SceneProcessingSettings       settings = defaults;
+    settings.desktop                       = false;
+    ApplySceneProcessingSettings(settings, request);
+    const asset::SceneLoadResult reference = asset::LoadSourceScene(request);
+    ASSERT_TRUE(reference.scene) << reference.error;
+    EXPECT_FALSE(reference.cacheHit);
+    ApplySceneProcessingSettings(defaults, request);
+    const asset::SceneLoadResult cached = asset::LoadSourceScene(request);
+    ASSERT_TRUE(cached.scene) << cached.error;
+    EXPECT_TRUE(cached.cacheHit);
+
+    for (const asset::SceneLoadResult* result : {&first, &reference, &cached})
+    {
+        const HeapVector<sg::Texture*> textures = result->scene->scene->GetComponents<sg::Texture>();
+        const auto paint = std::find_if(textures.begin(), textures.end(),
+                                        [](const sg::Texture* texture) { return texture->width == 8 && texture->height == 8; });
+        ASSERT_NE(paint, textures.end());
+        SharedPtr<const asset::ImagePixels, MultiThreadCounter> pixels;
+        ASSERT_TRUE(asset::ResolveImagePixels((*paint)->pixels, pixels));
+        ASSERT_TRUE(pixels);
+        if (result == &reference)
+        {
+            EXPECT_EQ((*paint)->format, asset::Format::R8G8B8A8_SRGB);
+            EXPECT_EQ(pixels->bytes.size(), 8u * 8u * 4u);
+        }
+        else
+        {
+            EXPECT_EQ((*paint)->format, asset::Format::BC7_SRGB_BLOCK);
+            ASSERT_EQ(pixels->mips.size(), 4u);
+            EXPECT_EQ(pixels->mips.front().size(), 4u * 16u);
+        }
+    }
+}
+
 TEST(EditorModel, RuntimeSourceLoadsPublishDeferredTexturesAndPreserveCachedGeometry)
 {
     asset::SceneImportRequest request{Fixture("textured.gltf")};

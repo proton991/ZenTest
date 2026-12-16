@@ -32,6 +32,7 @@ int main(int argc, char** argv)
         if (valid)
         {
             zen::asset::SceneImportRequest request{ZEN_RUNTIME_FIXTURE};
+            request.UseReferenceProfile();
             request.useCache                   = false;
             zen::asset::SceneLoadResult loaded = zen::asset::LoadSourceScene(request);
             valid                              = loaded.scene && loaded.asset;
@@ -47,7 +48,7 @@ int main(int argc, char** argv)
                     zen::runtime::RuntimeLaunchSettings setup;
                     setup.packagePath                      = Utf8(directory / "scene.zenasset");
                     setup.sourcePath                       = request.path;
-                    setup.processingProfile                = "reference";
+                    setup.processingProfile                = request.profile;
                     setup.configurationDirectory           = Utf8(directory);
                     setup.engineConfiguration              = "voxel_resolution=64\nshadow_map_resolution=256\n";
                     setup.defaultEnvironment               = "papermill.ktx";

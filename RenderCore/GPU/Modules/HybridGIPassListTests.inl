@@ -109,6 +109,106 @@ bool CheckLiveSceneFrame(RenderDevice& device, RendererServer& server, const Ren
     return submitted;
 }
 
+// Co-located lamps have the same geometric and material response. Red is the
+// largest channel for each, so weighting by peak energy must reconstruct red
+// exactly. Half of the residual energy contains green, exposing actual sampling.
+TEST_P(RayQueryIntegrationTest, SampledLocalLightsPreserveDirectEnergy)
+{
+    if (SupportsHybridRayTracingPipeline(device->GetGPUInfo()) && device->GetGPUInfo().rayQuery.IsUsable())
+    {
+        ASSERT_TRUE(SharedGPUDevicePool::EnsureRendererServer(device));
+        RendererServer&          server = *device->GetRendererServer();
+        ForwardBlendSceneFixture fixture(*device);
+        ASSERT_TRUE(fixture.Init(1, false, 2, true));
+        ASSERT_TRUE(fixture.scene->SetVoxelBounds(sg::AABB(Vec3(-2, -2, -5), Vec3(2, 2, 0))));
+        ASSERT_TRUE(fixture.scene->SetInstanceEnabled(0, false));
+        ASSERT_TRUE(fixture.scene->SetInstanceEnabled(1, false));
+        ASSERT_TRUE(fixture.scene->CommitGeometryUpdates());
+        for (uint32_t i = 1; i <= 4; ++i)
+        {
+            SceneLight lamp;
+            lamp.position          = Vec3(0, 0, -1.5f);
+            lamp.color             = Vec3(1, i <= 2 ? 1.0f : 0.0f, 0);
+            lamp.intensity         = static_cast<float>(i);
+            lamp.indirectIntensity = 0;
+            ASSERT_NE(fixture.scene->GetLights().Add(lamp), 0u);
+        }
+        constexpr uint32_t side  = 192;
+        constexpr uint32_t bytes = side * side * sizeof(uint32_t);
+        rc::TextureFormat  format;
+        format.width = format.height = side;
+        format.depth                 = 1;
+        format.format                = DataFormat::eR8G8B8A8UNORM;
+        RHITexture* color            = device->CreateTextureColorRT(format, {.copyUsage = true}, "SampledLocalLights");
+        format.format                = DataFormat::eD32SFloat;
+        RHITexture* depth            = device->CreateTextureDepthStencilRT(format, {}, "SampledLocalLightsDepth");
+        textures.push_back(color);
+        textures.push_back(depth);
+        ASSERT_NE(color, nullptr);
+        ASSERT_NE(depth, nullptr);
+        RHIFlags<RHIBufferUsageFlagBits> storage;
+        storage.SetFlags(RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer);
+        RHIBuffer*       packed   = Buffer(bytes, storage, nullptr, RHIBufferAllocateType::eGPU);
+        RHIBuffer*       readback = Buffer(bytes, RHIFlags<RHIBufferUsageFlagBits>(RHIBufferUsageFlagBits::eTransferDstBuffer),
+                                           nullptr, RHIBufferAllocateType::eCPURead);
+        const RenderView view{color, depth, side, side};
+        server.SetRenderOption(RenderOption::eVoxelGI);
+        // The GPU fixture shares the renderer with the next test, including on fatal assertions.
+        struct RestoreGISettings
+        {
+            RendererServer&        server;
+            VoxelGIRuntimeSettings previous;
+            ~RestoreGISettings()
+            {
+                EXPECT_TRUE(server.ApplyVoxelGISettings(previous));
+            }
+        } restore{server, server.GetVoxelGISettings()};
+        VoxelGIRuntimeSettings settings = restore.previous;
+        settings.resolution             = 64;
+        SetGIMethod(settings.cone, GIMethod::ScreenProbes);
+        SetGITracing(settings.cone, GITracing::RayTracingPipeline);
+        SetGIShadows(settings.cone, GIShadows::RayTracedReuse);
+        settings.cone.indirectDiffuse = false;
+        settings.cone.reflections     = VoxelGISettings::Reflections::Off;
+        HeapVector<uint32_t> full;
+        for (bool sampled : {false, true})
+        {
+            settings.cone.sampleLocalLights = sampled;
+            ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
+            ASSERT_EQ(server.DispatchRenderWorkloads(view), RenderFrameResult::eSubmitted);
+            device->WaitForPreviousFrames();
+            ReadForwardBlendPixels(*device, color, packed, readback);
+            ASSERT_FALSE(HasFatalFailure());
+            const HeapVector<uint32_t> pixels = ReadStaticBuffer<uint32_t>(readback);
+            ASSERT_EQ(pixels.size(), side * side);
+            if (!sampled)
+            {
+                full = pixels;
+            }
+            else
+            {
+                uint32_t lit         = 0;
+                uint32_t green       = 0;
+                int      maxRedError = 0;
+                for (size_t i = 0; i < pixels.size(); ++i)
+                {
+                    if ((full[i] & 255u) > 0u)
+                    {
+                        ++lit;
+                        const int error  = int(pixels[i] & 255u) - int(full[i] & 255u);
+                        maxRedError      = std::max(maxRedError, std::abs(error));
+                        green           += uint32_t((pixels[i] & 0xff00u) > (full[i] & 0xff00u));
+                    }
+                }
+                ASSERT_GT(lit, 1000u);
+                EXPECT_LE(maxRedError, 1);
+                EXPECT_NEAR(double(green) / double(lit), .5, 3.0 / std::sqrt(double(lit)));
+            }
+            device->NextFrame();
+        }
+    }
+}
+
 // The target frame flow of each GI tier (RenderPipelineHardeningPlan.md, "Final frame flow"): ReLAX
 // denoising at half GI resolution; HW RT with RT pipelines and ReSTIR; Compute with the settled field.
 // Steady-state live passes are pinned in recording order, so a new, removed or reordered pass changes
@@ -178,7 +278,7 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
             "WorldCacheResolve, ScreenProbePlacement, ScreenProbeAdaptive, ScreenProbeProposal, "
             "ScreenProbeTrace, ScreenProbeTemporal, ScreenProbeSpatialHorizontal, ScreenProbeSpatialVertical, ScreenProbeSpread, "
             "ScreenProbePrefilter, "
-            "ScreenProbeSpecularSpatial, GlossyTrace, GlossyTemporal, GlossyClamp, GlossyFilterHorizontal, GlossyFilterVertical, "
+            "ScreenProbeSpecularSpatial, GlossyTrace, GlossyTemporal, GlossySpatial, "
             "ScreenProbeGather, ScreenProbeGatherSpecular, "
             "ScreenProbeHistory, GlossyUncovered, ";
         // Hardware seeds each tile in the first trace. Field shading still needs a separate setup.
@@ -294,14 +394,8 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                 }
                 if (!diffuseOnly)
                 {
-                    const NameID resolve = spatial ? "GlossyFilterHorizontal" : "GlossyResolve";
-                    const NameID source  = temporal ? "GlossyClamp" : "GlossyTemporal";
-                    EXPECT_GE(CountPassDependencies(*device, source, resolve), 1u);
-                    if (spatial)
-                    {
-                        EXPECT_EQ(CountPassDependencies(*device, "GlossyFilterHorizontal", "GlossyFilterVertical"), 1u);
-                    }
-                    const NameID output   = spatial ? "GlossyFilterVertical" : "GlossyResolve";
+                    const NameID output = spatial ? "GlossySpatial" : "GlossyResolve";
+                    EXPECT_GE(CountPassDependencies(*device, "GlossyTemporal", output), 3u);
                     const NameID consumer = temporal ? "ScreenProbeGatherSpecularGlossy" : "ScreenProbeGatherSpecular";
                     EXPECT_GE(CountPassDependencies(*device, output, consumer), 1u);
                 }
@@ -356,15 +450,14 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
             if (!temporal)
             {
                 expected.erase(expected.find("ScreenProbeHistory, "), std::string_view("ScreenProbeHistory, ").size());
-                expected.erase(expected.find("GlossyClamp, "), std::string_view("GlossyClamp, ").size());
             }
             if (!spatial)
             {
                 constexpr std::string_view probeAxes =
                     "ScreenProbeSpatialHorizontal, ScreenProbeSpatialVertical, ScreenProbeSpread, ";
                 expected.replace(expected.find(probeAxes), probeAxes.size(), "ScreenProbeResolve, ");
-                constexpr std::string_view axes = "GlossyFilterHorizontal, GlossyFilterVertical, ";
-                expected.replace(expected.find(axes), axes.size(), "GlossyResolve, ");
+                constexpr std::string_view spatialPass = "GlossySpatial, ";
+                expected.replace(expected.find(spatialPass), spatialPass.size(), "GlossyResolve, ");
             }
             if (diffuseOnly)
             {
@@ -394,13 +487,11 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                     device->WaitForPreviousFrames();
                     device->NextFrame();
                 }
-                std::string settledExpected = expected;
-                settledExpected.erase(settledExpected.find("GlossyClamp, "), std::string_view("GlossyClamp, ").size());
-                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, settledExpected));
+                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, expected));
             }
             if (tier == 2u && budgetAvailable)
             {
-                // A light edit restarts GlossyClamp and rebuilds only the occluder table.
+                // A light edit reactivates neighborhood clamping and rebuilds only the occluder table.
                 light.intensity = 1.5f;
                 ASSERT_TRUE(fixture.scene->GetLights().Update(lightId, light));
                 std::string editedExpected = expected;

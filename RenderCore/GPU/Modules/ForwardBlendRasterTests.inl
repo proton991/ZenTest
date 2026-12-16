@@ -26,17 +26,26 @@ TEST_P(RasterComputeGPUTest, EquivalentBlendNodesPreserveSortedPixelsAndReduceNa
     HeapVector<uint32_t> reference;
     uint64_t             referenceDraws = 0;
     HeapVector<uint32_t> cpuReference[2];
-    for (uint32_t mode = 0; mode < 16; ++mode)
+    for (uint32_t mode = 0; mode < 18; ++mode)
     {
-        const uint32_t scenario = mode % 4;
-        const bool     gpu      = mode >= 8 && SupportsForwardGPUDraws(device->GetGPUInfo(), 4);
-        const bool     lit      = mode % 8 >= 4;
+        const bool     mixed    = mode >= 16;
+        const uint32_t scenario = mixed ? 0 : mode % 4;
+        const bool     gpu      = (mixed ? mode == 17 : mode >= 8) && SupportsForwardGPUDraws(device->GetGPUInfo(), 4);
+        const bool     lit      = mixed || mode % 8 >= 4;
         server.RequestDeferredLightingRenderer()->SetGPUCullingEnabled(gpu);
         SCOPED_TRACE(scenario);
         SCOPED_TRACE(lit ? "lit" : "unlit");
         SCOPED_TRACE(gpu ? "GPU ordering" : "CPU ordering");
         ForwardBlendSceneFixture fixture(*device);
-        ASSERT_TRUE(fixture.Init(scenario == 3 ? 1 : scenario));
+        ASSERT_TRUE(fixture.Init(scenario == 3 ? 1 : scenario, false, 2, mixed));
+        if (mixed)
+        {
+            // Put a depth-writing glass surface between the rear and front pair of blend triangles.
+            sg::MaterialData glass         = fixture.scene->GetMaterialsData()[1];
+            glass.sheenColorTransmission.w = .5f;
+            ASSERT_TRUE(fixture.scene->UpdateMaterial(1, glass));
+            ASSERT_TRUE(fixture.scene->SetInstanceTransform(2, glm::translate(Mat4(1), Vec3(0, 0, 1.25f))));
+        }
         sg::MaterialData material     = fixture.scene->GetMaterialsData()[0];
         material.materialProperties.y = lit ? 0.0f : 1.0f;
         // Force the general permutation without enabling a lobe. Its pixels and
@@ -69,7 +78,12 @@ TEST_P(RasterComputeGPUTest, EquivalentBlendNodesPreserveSortedPixelsAndReduceNa
         ASSERT_FALSE(HasFatalFailure());
         const HeapVector<uint32_t> pixels = ReadStaticBuffer<uint32_t>(readback);
         ASSERT_EQ(pixels.size(), 96u * 96u);
-        if (scenario == 0)
+        if (mixed && gpu)
+        {
+            EXPECT_TRUE(std::equal(pixels.begin(), pixels.end(), reference.begin(), reference.end()));
+            EXPECT_LT(draws, referenceDraws);
+        }
+        else if (scenario == 0)
         {
             if (gpu)
             {
@@ -427,9 +441,8 @@ TEST_P(RasterComputeGPUTest, ForwardDrawCacheTracksCommittedSceneAndViewChanges)
             ASSERT_TRUE(scene.UpdateMaterial(0, material));
             ASSERT_TRUE(scene.CommitGeometryUpdates());
             ASSERT_TRUE(cache.Update(scene, identity));
-            ASSERT_FALSE(cache.batches.empty());
-            EXPECT_FALSE(cache.batches[0].basicPBR);
-            EXPECT_EQ(cache.draws.size(), 2u);
+            EXPECT_TRUE(cache.items.empty());
+            EXPECT_EQ(cache.transmission[static_cast<uint32_t>(sg::MeshTopology::Triangles)].size(), 2u);
             EXPECT_TRUE(cache.opaque[static_cast<uint32_t>(sg::MeshTopology::Triangles)].empty());
             EXPECT_FALSE(cache.hasBlend);
             EXPECT_FALSE(cache.Update(scene, identity));
@@ -446,6 +459,7 @@ TEST_P(RasterComputeGPUTest, ForwardDrawCacheTracksCommittedSceneAndViewChanges)
             ASSERT_TRUE(scene.CommitGeometryUpdates());
             ASSERT_TRUE(cache.Update(scene, identity));
             EXPECT_TRUE(cache.draws.empty());
+            EXPECT_TRUE(cache.transmission[static_cast<uint32_t>(sg::MeshTopology::Triangles)].empty());
             const HeapVector<SceneMeshDraw>& opaque = cache.opaque[static_cast<uint32_t>(sg::MeshTopology::Triangles)];
             ASSERT_EQ(opaque.size(), 2u);
             EXPECT_EQ(opaque[0].materialIndex, 1u);

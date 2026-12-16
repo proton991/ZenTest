@@ -57,7 +57,14 @@ TEST(AssetPreprocessor, SingleAndMultipleSourcesBuildNativeAssemblyOutsideEditor
     EXPECT_NE(build.GetLog().find("zenasset-progress-v1 4294967295 publishing"), std::string::npos);
     zenasset::AssemblyReadResult single = zenasset::ReadAssembly(build.GetOutput());
     ASSERT_TRUE(single.status.Succeeded()) << single.status.message;
-    EXPECT_EQ(single.assembly->models.size(), 1);
+    ASSERT_EQ(single.assembly->models.size(), 1);
+    const std::filesystem::path model =
+        std::filesystem::path(build.GetOutput()).parent_path() / single.assembly->models[0].path;
+    const zenasset::SceneMetadataResult metadata = zenasset::ReadSceneMetadata(Text(model));
+    ASSERT_TRUE(metadata.status.Succeeded()) << metadata.status.message;
+    const zenasset::TextureSettings& textures = metadata.metadata.processing.textures;
+    EXPECT_TRUE(textures.generateMipmaps && textures.compressBC7 && textures.compressBC5Normals
+                && textures.compressBC4Occlusion);
     EXPECT_TRUE(single.assembly->instances[0].submitLights);
     ASSERT_TRUE(build.AddSource(Text(second)));
     ASSERT_TRUE(build.Start());

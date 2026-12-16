@@ -100,8 +100,11 @@ TEST(RuntimeLaunch, RoundTripFullConfigurationAndWideIds)
     source.rendering.gi.cone.worldCacheTileSize         = 6;
     source.rendering.gi.cone.worldCacheHistory          = 16;
     source.rendering.gi.cone.worldCacheUnusedFrames     = 64;
+    source.rendering.gi.cone.worldCacheBudgetMiB        = 384;
     source.rendering.gi.cone.screenProbeGI              = true;
     source.rendering.gi.cone.anchoredProbeHistoryFrames = 1u;
+    source.rendering.gi.cone.fastProbeGather            = true;
+    source.rendering.gi.cone.sampleLocalLights          = true;
     source.rendering.gi.cone.rayProvider                = rc::VoxelGISettings::RayProvider::Hardware;
     source.rendering.gi.reflectanceBudgetBytes          = 4294967296ull;
     source.rendering.gi.cone.indirectIntensity          = 0.25f;
@@ -198,10 +201,22 @@ TEST(RuntimeLaunch, OlderSetupsDefaultProbeHistoryFrames)
     const size_t      position = json.find(field);
     ASSERT_NE(position, std::string::npos);
     json.erase(position, field.size());
+    const std::string fastField    = "\"fastProbeGather\":false,";
+    const size_t      fastPosition = json.find(fastField);
+    ASSERT_NE(fastPosition, std::string::npos);
+    json.erase(fastPosition, fastField.size());
+    const std::string sampleField    = "\"sampleLocalLights\":false,";
+    const size_t      samplePosition = json.find(sampleField);
+    ASSERT_NE(samplePosition, std::string::npos);
+    json.erase(samplePosition, sampleField.size());
     RuntimeLaunchSettings loaded;
+    loaded.rendering.gi.cone.fastProbeGather            = true;
+    loaded.rendering.gi.cone.sampleLocalLights          = true;
     loaded.rendering.gi.cone.anchoredProbeHistoryFrames = 1u;
     ASSERT_TRUE(DecodeRuntimeLaunchSettings(json, loaded, error)) << error;
     EXPECT_EQ(loaded.rendering.gi.cone.anchoredProbeHistoryFrames, 32u);
+    EXPECT_FALSE(loaded.rendering.gi.cone.fastProbeGather);
+    EXPECT_FALSE(loaded.rendering.gi.cone.sampleLocalLights);
 }
 
 // Loading and saving an archived setup drops its retired GI fields.
