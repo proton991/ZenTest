@@ -228,6 +228,10 @@ TEST_P(EditorRendering, PlayWindowReusesSceneAndRestoresAfterPauseResizeAndQuit)
     settings.gi.shadowMapResolution            = 256;
     ASSERT_TRUE(editor.StageRenderingSettings(settings));
     ASSERT_TRUE(editor.GetRenderingState().NeedsResourceApply());
+    editor.SetViewPipelinesReady(false);
+    EXPECT_FALSE(editor.GetActions().IsEnabled(actions::Play));
+    EXPECT_FALSE(editor.StartOrResumeRuntime());
+    editor.SetViewPipelinesReady(true);
     ASSERT_TRUE(editor.GetActions().Execute(actions::Play));
     EXPECT_FALSE(editor.GetRenderingState().NeedsResourceApply());
     EXPECT_TRUE(editor.IsPreviewFrozen());
