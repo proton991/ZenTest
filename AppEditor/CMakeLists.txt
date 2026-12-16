@@ -22,7 +22,7 @@ add_executable(RuntimeLaunchTest
     "${ZEN_ENGINE_SOURCE_DIR}/ZenApp/RuntimeJson.cpp"
 )
 target_include_directories(RuntimeLaunchTest PRIVATE "${ZEN_ENGINE_SOURCE_DIR}")
-target_link_libraries(RuntimeLaunchTest PRIVATE ZenCore gtest_main simdjson)
+target_link_libraries(RuntimeLaunchTest PRIVATE ZenCore ZenRHI::TestSupport gtest_main simdjson)
 add_test(NAME RuntimeLaunchTest COMMAND RuntimeLaunchTest)
 set_tests_properties(RuntimeLaunchTest PROPERTIES LABELS "unit" TIMEOUT 30)
 

@@ -1,6 +1,8 @@
 #include "ZenRender/Scene/Math.h"
 #include "Runtime/RuntimeLaunchSettings.h"
 #include "Runtime/SceneClock.h"
+#include "Runtime/PipelineCacheFile.h"
+#include "ZenRHI/TestSupport/FakeRHI.h"
 #include "Platform/ConfigLoader.h"
 #include "Platform/InputController.h"
 #include <gtest/gtest.h>
@@ -16,6 +18,111 @@ std::string Utf8(const std::filesystem::path& path)
 {
     const std::u8string value = path.generic_u8string();
     return std::string(reinterpret_cast<const char*>(value.data()), value.size());
+}
+
+struct SnapshotDevice : test::fake::TestRHI
+{
+    using TestRHI::TestRHI;
+    size_t   size{};
+    bool     fail{};
+    RHIError SnapshotPipelineCache(size_t limit, std::vector<uint8_t>& bytes, size_t* required) override
+    {
+        *required = size;
+        RHIError error;
+        if (size > limit || fail)
+        {
+            error = MakeRHIError(RHIErrorCode::eBackendFailure, "Injected snapshot failure", __FILE__, __LINE__);
+        }
+        else
+        {
+            bytes.assign(size, 42);
+        }
+        return error;
+    }
+};
+
+TEST(RuntimePipelineCache, OverflowRebuildStopsAndRejectsStaleWriters)
+{
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path()
+        / ("zen-pipeline-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const std::string          name = Utf8(path);
+    test::fake::DestructionLog destroyed;
+    SnapshotDevice             device(destroyed);
+    RHIDeviceDesc              descriptor;
+    PipelineCacheFile          writer(32);
+    PipelineCacheFile          late(32);
+    writer.Load(name, descriptor);
+    late.Load(name, descriptor);
+    device.size = 24;
+    writer.Checkpoint(device);
+    device.size = 17;
+    ASSERT_TRUE(writer.FinishCheckpoint(true));
+    device.size = 12;
+    late.Save(device);
+    ASSERT_EQ(std::filesystem::file_size(path), 24u);
+    writer.Load(name, descriptor);
+    device.size = 33;
+    writer.Save(device);
+    writer.Load(name, descriptor);
+    EXPECT_TRUE(writer.Rebuilding());
+    EXPECT_TRUE(descriptor.PipelineCacheSeed().empty());
+    writer.Save(device);
+    writer.Load(name, descriptor);
+    EXPECT_FALSE(writer.Rebuilding());
+    EXPECT_EQ(descriptor.PipelineCacheSeed().size(), 24u);
+    writer.Save(device);
+    writer.Load(name, descriptor);
+    EXPECT_FALSE(writer.Rebuilding());
+    writer.RequestRebuild();
+    writer.Load(name, descriptor);
+    ASSERT_TRUE(writer.Rebuilding());
+    device.size = 31;
+    writer.Save(device, false);
+    EXPECT_EQ(std::filesystem::file_size(path), 24u);
+    device.fail = true;
+    writer.Save(device);
+    EXPECT_EQ(std::filesystem::file_size(path), 24u);
+    device.fail = false;
+    writer.Save(device);
+    writer.Load(name, descriptor);
+    EXPECT_EQ(descriptor.PipelineCacheSeed().size(), 31u);
+    EXPECT_FALSE(writer.Rebuilding());
+    const std::filesystem::file_time_type stamp = std::filesystem::last_write_time(path);
+    ASSERT_TRUE(WriteRuntimeFileAtomically(path, std::span("external", 8)));
+    std::filesystem::resize_file(path, 31);
+    std::filesystem::last_write_time(path, stamp);
+    writer.Save(device);
+    EXPECT_EQ(std::ifstream(path, std::ios::binary).peek(), 'e');
+    std::filesystem::remove(path);
+    std::filesystem::remove(std::filesystem::path(path) += ".lock");
+}
+
+TEST(RuntimePipelineCache, ReusesGrowthPastOldLimitAndRejectsOversizeBeforeReading)
+{
+    constexpr size_t            oldLimit = 64u * 1024 * 1024;
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path()
+        / ("zen-growth-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const std::string          name = Utf8(path);
+    test::fake::DestructionLog destroyed;
+    SnapshotDevice             device(destroyed);
+    RHIDeviceDesc              descriptor;
+    PipelineCacheFile          writer;
+    writer.Load(name, descriptor);
+    device.size = oldLimit - 1;
+    writer.Save(device);
+    writer.Load(name, descriptor);
+    ASSERT_EQ(descriptor.PipelineCacheSeed().size(), oldLimit - 1);
+    device.size = oldLimit + 1;
+    writer.Save(device);
+    writer.Load(name, descriptor);
+    ASSERT_EQ(descriptor.PipelineCacheSeed().size(), oldLimit + 1);
+    std::filesystem::resize_file(path, PipelineCacheFile::kLimit + 1);
+    writer.Load(name, descriptor);
+    EXPECT_TRUE(descriptor.PipelineCacheSeed().empty());
+    std::filesystem::remove(path);
+    std::filesystem::remove(std::filesystem::path(path) += ".lock");
 }
 
 RuntimeLaunchSettings Fixture()

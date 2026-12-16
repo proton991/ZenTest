@@ -5,9 +5,11 @@ file(SHA256 "${setup}" original_setup)
 file(SHA256 "${package}" original_package)
 
 # Use a new hard link even when CTest reuses the fixture directory.
-file(REMOVE "${TEST_DIR}/cache.bin")
+file(REMOVE "${TEST_DIR}/cache.bin" "${TEST_DIR}/aux.lock" "${TEST_DIR}/marker.recovery")
+file(CREATE_LINK "${package}" "${TEST_DIR}/aux.lock")
+file(CREATE_LINK "${setup}" "${TEST_DIR}/marker.recovery")
 file(CREATE_LINK "${package}" "${TEST_DIR}/cache.bin")
-foreach(destination IN ITEMS "./scene.zenrender" "scene.zenasset" "cache.bin")
+foreach(destination IN ITEMS "./scene.zenrender" "scene.zenasset" "cache.bin" "aux" "marker")
   execute_process(COMMAND "${ZEN_APP}" "--setup=${setup}" "--pipeline-cache=${destination}" --frames=1
     WORKING_DIRECTORY "${TEST_DIR}" RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
   if(NOT status EQUAL 2 OR NOT error MATCHES "--pipeline-cache aliases a launch input")
