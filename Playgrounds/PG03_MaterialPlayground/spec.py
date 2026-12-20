@@ -511,7 +511,7 @@ def _run_temporal_view(
     args = [
         f'--setup={setup_path}',
         '--fixed-step', '--windowed', f'--width={w}', f'--height={h}',
-        '--backend=hardware', '--gi-method=screen-probes', '--no-ui',
+        '--backend=hardware', '--gi-method=per-pixel-diffuse', '--no-ui',
         '--vsync=0', '--async-compute=0', f'--warmup-frames={entry.get("warmup_frames", 0)}', '--capture-linear-rgb',
         f'--frames={int(entry["frames"])}', f'--capture={prefix}',
         '--capture-frames=' + ','.join(map(str, cap_frames)),

@@ -2123,6 +2123,8 @@ TEST_F(RenderCoreTest, CancelledUploadsPreserveSharedStagingUsersAndBothCompleti
     queue.EnqueueBuffer(buffer, 0, bytes.size(), bytes.data());
 
     queue.EnqueueTexture(texture, MakeVecView(&region, 1), 4, bytes.data());
+    region.textureOffset = {1, 0, 0};
+    ASSERT_TRUE(queue.TryEnqueueStreamingTexture(texture, MakeVecView(&region, 1), 4, bytes.data()));
 
     queue.Flush();
 

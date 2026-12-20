@@ -1,4 +1,6 @@
 #include "RenderCoreUnitFixture.h"
+#include "Graphics/RenderCore/GeometryStreaming.h"
+#include "Graphics/RenderCore/WorldStreaming.h"
 #include "ZenRender/Features/WorkspaceFeature.h"
 #include "ZenRender/Features/SkyboxFeature.h"
 #include "ZenRender/Features/SceneCullingFeature.h"
@@ -281,6 +283,13 @@ RenderScene::RenderScene(RenderDevice* device, const SceneData& data) :
     m_pScene(data.pScene),
     m_pCamera(data.pCamera)
 {
+    // Real scene indices exercise production ring ownership in the lifetime
+    // tests. Other fixtures lend their own buffers and retain responsibility.
+    if (data.pIndices && data.numIndices)
+    {
+        EXPECT_TRUE(
+            m_indexBuffers.Update(*device, data.pIndices, data.numIndices * uint32_t(sizeof(uint32_t)), "fixture_indices"));
+    }
     sceneInputs.textureOwner = nullptr;
     m_voxelBounds            = m_pScene->GetAABB();
 
@@ -311,14 +320,28 @@ RenderScene::RenderScene(RenderDevice* device, const SceneData& data) :
     LoadSceneTextures();
 }
 
+void RenderScene::OnViewDispatched(bool, const RHISubmissionTicket&) {}
+
+bool RenderScene::PrepareViewResources(uint32_t, uint32_t)
+{
+    return true;
+}
+
 bool RenderScene::Update()
 {
     return true;
 }
 
-void RenderScene::PrepareBuffers()
+void RenderScene::PrepareBuffers() {}
+
+bool RenderScene::PrepareVoxelTriangles()
 {
-    m_pIndexBuffer = sceneInputs.indices;
+    return SceneResources::PrepareVoxelTriangles();
+}
+
+RHIBuffer* RenderScene::GetIndexBuffer() const
+{
+    return m_indexBuffers.GetBuffer() ? m_indexBuffers.GetBuffer() : sceneInputs.indices;
 }
 
 // Ring-owned scene storage is replaced by fixture-owned buffers; the fixture releases them.
@@ -438,7 +461,7 @@ HeapVector<glm::uvec4> RenderScene::BuildTriangleRecords() const
     return {};
 }
 
-void RenderScene::LoadSceneTextures(const SceneTextureVisitor&)
+void RenderScene::LoadSceneTextures(const SceneTextureVisitor&, uint32_t, bool)
 {
     m_sceneTextures = sceneInputs.textures;
 

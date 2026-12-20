@@ -157,7 +157,7 @@ def _interior_history(directory, setup, exe):
     setup = deepcopy(setup)
     eye, target = [.245, -.215, -.075], [-.3, -.135, -.065]
     setup['camera'].update(eye=eye, target=target, verticalFovDegrees=70.)
-    setup['rendering']['gi']['cone'].update(historyFrames=32, anchoredProbeHistoryFrames=32)
+    setup['rendering']['gi']['cone'].update(reblur=True, reblurHistoryFrames=32)
     setup['run'].update(windowWidth=1920, windowHeight=1080, renderWidth=1920, renderHeight=1080)
     setup_path, path, prefix = directory / 'hall.zenrender', directory / 'camera.json', directory / 'color'
     write_json(setup_path, setup)
@@ -243,7 +243,7 @@ def _lantern_motion(directory, setup, exe, motion):
         raise ValueError(f'Unknown lantern motion {motion}')
     start = camera_path['keys'][0]
     setup['camera'].update(eye=start['eye'], target=start['target'], verticalFovDegrees=70.)
-    setup['rendering']['gi']['cone'].update(historyFrames=history_frames, anchoredProbeHistoryFrames=history_frames)
+    setup['rendering']['gi']['cone'].update(reblur=True, reblurHistoryFrames=history_frames)
     setup_path, path, prefix = directory / f'{motion}.zenrender', directory / 'camera.json', directory / 'color'
     write_json(setup_path, setup)
     write_json(path, camera_path)

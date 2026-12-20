@@ -187,11 +187,11 @@ TEST(FileSystemRegression, SpirvWordAndByteLoadsAgree)
 {
     platform::FileLoadError error   = platform::FileLoadError::eOpenFailed;
 
-    const HeapVector<uint8_t> bytes = platform::FileSystem::LoadSpvFile("VoxelGI/voxel_vis.vert.spv", &error);
+    const HeapVector<uint8_t> bytes = platform::FileSystem::LoadSpvFile("SceneRenderer/deferred.vert.spv", &error);
 
     EXPECT_EQ(error, platform::FileLoadError::eNone);
 
-    const HeapVector<uint32_t> words = platform::FileSystem::LoadSpvFile<uint32_t>("VoxelGI/voxel_vis.vert.spv");
+    const HeapVector<uint32_t> words = platform::FileSystem::LoadSpvFile<uint32_t>("SceneRenderer/deferred.vert.spv");
 
     ASSERT_FALSE(words.empty());
 

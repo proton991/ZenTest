@@ -1,5 +1,11 @@
 #include "ZenRender/Scene/Math.h"
 #include "AssetLib/SceneLoader.h"
+#include "AssetLib/WorldStream.h"
+#include "Systems/SceneEditor.h"
+#include "../../Support/AssemblyFiles.h"
+#include "AssetLib/SceneGeometryPages.h"
+#include "Graphics/RenderCore/GeometryStreaming.h"
+#include "ZenAsset/Processor/GeometryPages.h"
 #include "AssetLib/SceneAssetIO.h"
 #include "AssetLib/SceneRuntimeBuilder.h"
 #include "ZenAsset/Processor/Assembly.h"
@@ -14,207 +20,150 @@ using namespace zen;
 
 namespace
 {
-zenasset::Scene AssemblyTriangle(const std::string& name, bool sparseUV, bool deform = false)
-{
-    zenasset::Scene scene;
-    scene.name           = name;
-    scene.sourcePath     = "missing-source/" + name + ".gltf";
-    scene.sourceDocument = "{\"source\":\"" + name + "\"}";
-    scene.vertices.resize(3);
-    scene.vertices[1].pos.x = 1;
-    scene.vertices[2].pos.y = 1;
-    for (zenasset::Vertex& vertex : scene.vertices)
-    {
-        vertex.normal  = zenasset::Vec4(0, 0, 1, 0);
-        vertex.tangent = zenasset::Vec4(1, 0, 0, 1);
-        vertex.weight0 = zenasset::Vec4(1, 0, 0, 0);
-    }
-    scene.indices            = {0, 1, 2};
-    scene.vertexTexCoordSets = sparseUV ? std::vector<uint64_t>{0, 7} : std::vector<uint64_t>{1};
-    scene.vertexTexCoords.resize(3);
-    for (zenasset::VertexTextureCoordinates& coordinates : scene.vertexTexCoords)
-    {
-        coordinates = sparseUV ? zenasset::VertexTextureCoordinates{zenasset::Vec2(.2f), zenasset::Vec2(.7f)}
-                               : zenasset::VertexTextureCoordinates{zenasset::Vec2(.4f)};
-    }
-    // Canonical rows may omit trailing sets; the assembly must zero-fill them.
-    if (sparseUV)
-    {
-        scene.vertexTexCoords[2].resize(1);
-    }
-    std::shared_ptr<zenasset::ImagePixels> pixels = std::make_shared<zenasset::ImagePixels>();
-    pixels->width = pixels->height = 1;
-    pixels->bytes                  = {uint8_t(sparseUV ? 32 : 64), 128, 192, 255};
-    scene.images.push_back({"image-" + name, pixels});
-    scene.samplers.resize(1);
-    scene.textures.resize(2);
-    scene.textures[0].image        = zenasset::ImageId{0};
-    scene.textures[0].sampler      = zenasset::SamplerId{0};
-    scene.textures[0].linearSource = zenasset::TextureId{1};
-    scene.textures[0].format       = zenasset::PixelFormat::RGBA8Srgb;
-    scene.textures[1].image        = zenasset::ImageId{0};
-    scene.materials.resize(1);
-    zenasset::MaterialAsset& material           = scene.materials[0];
-    material.name                               = "material-" + name;
-    material.m_pBaseColorTexture                = zenasset::TextureId{0};
-    material.texCoordSets.baseColor             = sparseUV ? 1 : 0;
-    material.features.clearcoatTexture.texture  = zenasset::TextureId{1};
-    material.features.clearcoatTexture.texCoord = sparseUV ? 1 : 0;
-    scene.meshes.resize(1);
-    scene.meshes[0].name = "mesh-" + name;
-    zenasset::MeshPrimitiveAsset primitive;
-    primitive.vertexCount = primitive.indexCount = 3;
-    primitive.material                           = zenasset::MaterialId{0};
-    primitive.materialSlot                       = 0;
-    primitive.bounds                             = zenasset::Bounds(zenasset::Vec3(0), zenasset::Vec3(1, 1, 0));
-    scene.meshes[0].primitives.push_back(primitive);
-    scene.nodes.resize(3);
-    scene.nodes[0].name               = "mesh-node-" + name;
-    scene.nodes[0].mesh               = zenasset::MeshId{0};
-    scene.nodes[0].translation.x      = sparseUV ? 2.0f : 1.0f;
-    scene.nodes[0].materials          = {zenasset::MaterialId{0}};
-    scene.nodes[0].children           = {zenasset::NodeId{1}};
-    scene.nodes[1].name               = "joint-light-camera-" + name;
-    scene.nodes[1].parent             = zenasset::NodeId{0};
-    scene.nodes[1].morphWeightsSource = zenasset::NodeId{0};
-    scene.nodes[1].camera             = zenasset::CameraId{0};
-    scene.nodes[1].light              = zenasset::LightId{0};
-    // Definitions outside the selected scene remain unparented and uninstantiated.
-    scene.nodes[2].name = "unselected-root-" + name;
-    scene.roots         = {zenasset::NodeId{0}};
-    scene.cameras.resize(1);
-    scene.lights.resize(1);
-    scene.lights[0].intensity = 3;
-    scene.imageBasedLights.resize(1);
-    scene.imageBasedLights[0].name      = "environment-" + name;
-    scene.imageBasedLights[0].intensity = sparseUV ? 2.0f : 4.0f;
-    scene.imageBasedLights[0].irradianceCoefficients.resize(9, zenasset::Vec3(.5f));
-    std::shared_ptr<zenasset::EnvironmentCubePixels> cube = std::make_shared<zenasset::EnvironmentCubePixels>();
-    cube->size = cube->mipLevels = 1;
-    cube->rgba32FloatMipFaces.resize(6);
-    for (std::vector<zenasset::Vec4>& face : cube->rgba32FloatMipFaces)
-    {
-        face.push_back(zenasset::Vec4(1));
-    }
-    scene.imageBasedLights[0].specular = cube;
-    scene.imageBasedLight              = 0;
-    scene.materialVariants             = {"night"};
-    scene.variantPrimitives.push_back({0, 0, {0}});
-    scene.extraVertexAttributes.push_back(
-        {0, 0, "_CUSTOM", -1, 1, 5126, false, zenasset::VertexAttributeDomain::PrimitiveVertex, {1, 2, 3}});
-    if (deform)
-    {
-        scene.nodes[0].skin         = zenasset::SkinId{0};
-        scene.nodes[0].morphWeights = {.25f};
-        scene.skins.push_back({"skin-" + name, 1, {1}, {zenasset::Mat4(1)}});
-        scene.meshes[0].primitives[0].influences.resize(3, {{0, 1}});
-        scene.morphPrimitives.resize(1);
-        scene.morphPrimitives[0].targets.resize(1);
-        zenasset::MorphTargetAsset& morph = scene.morphPrimitives[0].targets[0];
-        morph.positions.resize(3, zenasset::Vec3(.1f, 0, 0));
-        morph.texCoords.resize(scene.vertexTexCoordSets.size());
-        for (std::vector<zenasset::Vec2>& set : morph.texCoords)
-        {
-            set.resize(3, zenasset::Vec2(.05f));
-        }
-        zenasset::AnimationAsset clip;
-        clip.name = "clip-" + name;
-        clip.samplers.push_back({zenasset::AnimationInterpolation::Linear, 3, {0, 1}, {0, 0, 0, 1, 0, 0}});
-        clip.samplers.push_back({zenasset::AnimationInterpolation::Linear, 1, {0, 1}, {.2f, .8f}});
-        clip.channels.push_back({0,
-                                 0,
-                                 zenasset::AnimationPath::Translation,
-                                 {zenasset::AnimatedObject::Node, 0, zenasset::AnimatedProperty::Translation, 3}});
-        const zenasset::AnimatedObject   objects[] = {zenasset::AnimatedObject::Material, zenasset::AnimatedObject::Camera,
-                                                      zenasset::AnimatedObject::Light, zenasset::AnimatedObject::Environment};
-        const zenasset::AnimatedProperty properties[] = {
-            zenasset::AnimatedProperty::Roughness, zenasset::AnimatedProperty::CameraFov,
-            zenasset::AnimatedProperty::LightIntensity, zenasset::AnimatedProperty::EnvironmentIntensity};
-        for (uint32_t index = 0; index < 4; ++index)
-        {
-            clip.channels.push_back({1, 0, zenasset::AnimationPath::Property, {objects[index], 0, properties[index], 1}});
-        }
-        scene.animations.push_back(std::move(clip));
-    }
-    return scene;
-}
+using zen::test::AssemblyTriangle;
 
-class SceneAssemblyTest : public testing::Test
+class SceneAssemblyTest : public testing::Test, protected zen::test::AssemblyFiles
 {
 protected:
     void SetUp() override
     {
-        const int64_t stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        directory           = std::filesystem::temp_directory_path() / ("zen_assembly_tests_" + std::to_string(stamp));
-        std::error_code error;
-        std::filesystem::create_directories(directory, error);
-        ASSERT_FALSE(error) << error.message();
-        path = directory / "scene.zenscene";
+        Open();
     }
 
-    void TearDown() override
+    void VerifyCrossPackageImageSharing(bool indexedDirectory)
     {
-        std::error_code error;
-        std::filesystem::remove_all(directory, error);
-        EXPECT_FALSE(error) << error.message();
-    }
-
-    void WriteModels(bool deform = false)
-    {
-        for (uint32_t index = 0; index < 2; ++index)
+        zenasset::Scene first  = AssemblyTriangle("first", true);
+        zenasset::Scene second = AssemblyTriangle("second", false);
+        if (indexedDirectory)
         {
-            const std::string key = index == 0 ? "first" : "second";
-            ASSERT_NO_FATAL_FAILURE(StoreModel(index, AssemblyTriangle(key, index == 0, deform)));
+            const uint8_t    seeds[2]  = {32, 64};
+            zenasset::Scene* models[2] = {&first, &second};
+            for (uint32_t model = 0; model < 2; ++model)
+            {
+                std::shared_ptr<zenasset::ImagePixels> mipPixels = std::make_shared<zenasset::ImagePixels>();
+                mipPixels->width                                 = 2;
+                mipPixels->height                                = 2;
+                mipPixels->mips = {std::vector<uint8_t>(16, seeds[model]), std::vector<uint8_t>(4, seeds[model])};
+                models[model]->images[0].pixels = std::move(mipPixels);
+            }
         }
-        assembly.instances.push_back({"one", "first"});
-        zenasset::AssemblyInstance second{"two", "second"};
-        second.transform[0].x = second.transform[1].y = second.transform[2].z = 2;
-        second.transform[3].x                                                 = 10;
-        second.submitLights                                                   = false;
-        assembly.instances.push_back(second);
-        zenasset::AssemblyInstance repeat{"three", "first"};
-        repeat.transform[3].x = -4;
-        assembly.instances.push_back(repeat);
-        assembly.camera      = {"two", 0};
-        assembly.environment = {"two", 0};
-        WriteAssembly();
-    }
-
-    void StoreModel(uint32_t index, const zenasset::Scene& scene, const zenasset::SceneWriteOptions& options = {})
-    {
-        const std::string           key       = index == 0 ? "first" : "second";
-        const std::filesystem::path modelPath = directory / (key + ".zenasset");
-        const zenasset::Status      written   = zenasset::WriteScene(modelPath.string(), scene, options);
-        ASSERT_TRUE(written.Succeeded()) << written.message;
-        const zenasset::PackageResult package = zenasset::OpenPackage(modelPath.string());
-        ASSERT_TRUE(package.status.Succeeded()) << package.status.message;
-        zenasset::AssemblyModel model;
-        model.key                         = key;
-        model.path                        = modelPath.filename().string();
-        model.identity                    = package.package->Identity();
-        const zenasset::Status summarized = zenasset::SummarizeAssemblyModel(scene, model);
-        ASSERT_TRUE(summarized.Succeeded()) << summarized.message;
-        if (index == assembly.models.size())
+        // Preserve the different original pixels as a negative control with equal names.
+        first.images[0].name = second.images[0].name = "different";
+        for (zenasset::Scene* model : {&first, &second})
         {
-            assembly.models.push_back(std::move(model));
+            model->images.push_back({"shared", first.images[0].pixels});
+            model->textures.resize(3);
+            model->textures[2].image                              = zenasset::ImageId{1};
+            model->textures[2].sampler                            = zenasset::SamplerId{0};
+            model->materials[0].features.clearcoatTexture.texture = zenasset::TextureId{2};
+        }
+        zenasset::SceneWriteOptions options;
+        options.directoryLayout  = indexedDirectory;
+        options.indexedImageMips = indexedDirectory;
+        ASSERT_NO_FATAL_FAILURE(StoreModel(0, first, options));
+        ASSERT_NO_FATAL_FAILURE(StoreModel(1, second, options));
+        assembly.instances.push_back({"one", "first"});
+        assembly.instances.push_back({"two", "second"});
+        ASSERT_NO_FATAL_FAILURE(WriteAssembly());
+        const asset::SceneLoadResult loaded = asset::LoadScene(path.string());
+        ASSERT_TRUE(loaded.scene) << loaded.error;
+        ASSERT_TRUE(loaded.asset);
+        const asset::SceneAsset& canonical = *loaded.asset;
+        ASSERT_EQ(canonical.images.size(), 4u);
+        ASSERT_EQ(canonical.textures.size(), 6u);
+        ASSERT_EQ(canonical.materials.size(), 2u);
+        EXPECT_EQ(canonical.images[1].name, "first/shared");
+        EXPECT_EQ(canonical.images[3].name, "second/shared");
+        EXPECT_EQ(canonical.images[1].pixels.Get(), canonical.images[3].pixels.Get());
+        EXPECT_NE(canonical.images[0].pixels.Get(), canonical.images[2].pixels.Get());
+        for (uint32_t model = 0; model < 2; ++model)
+        {
+            const uint32_t view = 3 * model + 2;
+            EXPECT_EQ(canonical.materials[model].features.clearcoatTexture.texture.value, view);
+            EXPECT_EQ(canonical.textures[view].image.value, 2 * model + 1);
+            EXPECT_EQ(canonical.textures[view].sampler.value, model);
+            SharedPtr<const asset::ImagePixels, MultiThreadCounter> lease;
+            ASSERT_TRUE(asset::ResolveImagePixels(canonical.images[2 * model].pixels, lease));
+            const HeapVector<uint8_t>& base = asset::GetImageBaseBytes(*lease);
+            ASSERT_EQ(base.size(), indexedDirectory ? 16u : 4u);
+            EXPECT_EQ(base[0], model == 0 ? 32u : 64u);
+        }
+
+        asset::SceneImportRequest request{path.string()};
+        request.retainCanonicalAsset   = false;
+        request.deferIndexedPayloads   = true;
+        asset::SceneLoadResult runtime = asset::LoadScene(request);
+        ASSERT_TRUE(runtime.scene) << runtime.error;
+        const HeapVector<sg::Texture*>& textures = runtime.scene->scene->GetComponents<sg::Texture>();
+        ASSERT_GE(textures.size(), canonical.textures.size()); // Runtime also appends its built-in defaults.
+        const SharedPtr<const asset::ImagePixels, MultiThreadCounter> descriptor = textures[5]->pixels;
+        ASSERT_TRUE(descriptor);
+        EXPECT_EQ(textures[2]->pixels.Get(), descriptor.Get());
+        ASSERT_TRUE(descriptor->payloadSource);
+        EXPECT_TRUE(descriptor->bytes.empty());
+        runtime.scene.Reset();
+
+        asset::ImagePayloadCost cost;
+        ASSERT_TRUE(descriptor->payloadSource->GetCost(cost));
+        EXPECT_EQ(cost.indexed, indexedDirectory);
+        EXPECT_GT(cost.storedBytes, 0u);
+        EXPECT_GT(cost.canonicalBytes, 0u);
+
+        std::atomic<bool>       cancelled{true};
+        asset::ImageReadRequest cancelledRequest;
+        cancelledRequest.cancelled                   = &cancelled;
+        const asset::ImageReadResult cancelledResult = descriptor->payloadSource->ReadLevels(cancelledRequest);
+        EXPECT_FALSE(cancelledResult.pixels);
+        EXPECT_EQ(cancelledResult.storedBytesRead, 0u);
+        EXPECT_EQ(cancelledResult.decodedBytes, 0u);
+        EXPECT_FALSE(cancelledResult.error.empty());
+
+        asset::ImageReadRequest tinyBudget;
+        tinyBudget.maxBytes                     = 1;
+        const asset::ImageReadResult tinyResult = descriptor->payloadSource->ReadLevels(tinyBudget);
+        EXPECT_FALSE(tinyResult.pixels);
+        EXPECT_EQ(tinyResult.storedBytesRead, 0u);
+        EXPECT_EQ(tinyResult.decodedBytes, 0u);
+        EXPECT_FALSE(tinyResult.error.empty());
+
+        asset::ImageReadRequest coarseRequest;
+        coarseRequest.firstLevel                  = 1;
+        coarseRequest.levelCount                  = 1;
+        const asset::ImageReadResult coarseResult = descriptor->payloadSource->ReadLevels(coarseRequest);
+        if (indexedDirectory)
+        {
+            ASSERT_TRUE(coarseResult.pixels) << coarseResult.error;
+            EXPECT_GT(coarseResult.storedBytesRead, 0u);
+            EXPECT_EQ(coarseResult.decodedBytes, 4u);
+            EXPECT_EQ(coarseResult.pixels->width, 1u);
+            EXPECT_EQ(coarseResult.pixels->height, 1u);
+            ASSERT_EQ(coarseResult.pixels->mips.size(), 1u);
+            ASSERT_EQ(coarseResult.pixels->mips[0].size(), 4u);
+            EXPECT_EQ(coarseResult.pixels->mips[0][0], 32u);
         }
         else
         {
-            assembly.models[index] = std::move(model);
+            EXPECT_FALSE(coarseResult.pixels);
+            EXPECT_EQ(coarseResult.storedBytesRead, 0u);
+            EXPECT_EQ(coarseResult.decodedBytes, 0u);
+            EXPECT_FALSE(coarseResult.error.empty());
         }
+
+        asset::ImageReadRequest boundedWhole;
+        boundedWhole.maxBytes                    = cost.canonicalBytes + cost.storedBytes + 4096u;
+        const asset::ImageReadResult wholeResult = descriptor->payloadSource->ReadLevels(boundedWhole);
+        ASSERT_TRUE(wholeResult.pixels) << wholeResult.error;
+        EXPECT_GT(wholeResult.storedBytesRead, 0u);
+        EXPECT_EQ(wholeResult.decodedBytes, indexedDirectory ? 20u : 4u);
+
+        SharedPtr<const asset::ImagePixels, MultiThreadCounter> runtimeLease;
+        ASSERT_TRUE(asset::ResolveImagePixels(descriptor, runtimeLease));
+        ASSERT_EQ(runtimeLease->mips.size(), indexedDirectory ? 2u : 0u);
+        const HeapVector<uint8_t>& base = asset::GetImageBaseBytes(*runtimeLease);
+        ASSERT_EQ(base.size(), indexedDirectory ? 16u : 4u);
+        EXPECT_EQ(base[0], 32u);
     }
 
-    void WriteAssembly()
-    {
-        const zenasset::Status finalized = zenasset::FinalizeAssembly(assembly);
-        ASSERT_TRUE(finalized.Succeeded()) << finalized.message;
-        const zenasset::Status written = zenasset::WriteAssembly(path.string(), assembly);
-        ASSERT_TRUE(written.Succeeded()) << written.message;
-    }
-
-    std::filesystem::path   directory;
-    std::filesystem::path   path;
-    zenasset::SceneAssembly assembly;
 };
 } // namespace
 
@@ -287,6 +236,124 @@ TEST_F(SceneAssemblyTest, SharesRepeatedGeometryAndRemapsMixedMaterialAndUVTable
     EXPECT_EQ(positions[2], 12);
     EXPECT_EQ(loaded.scene->normalizationCenter, Vec3(6, 1, 0));
     EXPECT_EQ(loaded.scene->normalizationScale, 1.0f / 16);
+}
+
+TEST_F(SceneAssemblyTest, GeometryPagesFollowModelOrderAndRejectStaleRevisions)
+{
+    ASSERT_NO_FATAL_FAILURE(WriteModels());
+    for (uint32_t model = 0; model < 2; ++model)
+    {
+        zenasset::Scene grid  = AssemblyTriangle(assembly.models[model].key, model == 0);
+        const uint32_t  width = model == 0 ? 5 : 9;
+        grid.extraVertexAttributes.clear();
+        grid.vertexTexCoords.clear();
+        grid.indices.clear();
+        const zenasset::Vertex base = grid.vertices.front();
+        grid.vertices.assign(width * width, base);
+        for (uint32_t i = 0; i < grid.vertices.size(); ++i)
+        {
+            const uint32_t    x      = i % width;
+            const uint32_t    y      = i / width;
+            zenasset::Vertex& vertex = grid.vertices[i];
+            vertex.pos               = zenasset::Vec4(float(x) / (width - 1), float(y) / (width - 1), 0, 1);
+            vertex.uv0               = zenasset::Vec2(vertex.pos.x, vertex.pos.y);
+            vertex.uv1               = zenasset::Vec2(0.7f);
+            if (x && y)
+            {
+                grid.indices.insert(grid.indices.end(), {i - width - 1, i - width, i, i - width - 1, i, i - 1});
+            }
+        }
+        grid.meshes[0].primitives[0].vertexCount = static_cast<uint32_t>(grid.vertices.size());
+        grid.meshes[0].primitives[0].indexCount  = static_cast<uint32_t>(grid.indices.size());
+        ASSERT_NO_FATAL_FAILURE(StoreModel(model, grid));
+        const zenasset::PackageResult package = zenasset::OpenPackage((directory / assembly.models[model].path).string());
+        ASSERT_TRUE(package.status.Succeeded());
+        const zenasset::Status written =
+            zenasset::WriteGeometryPages((directory / (assembly.models[model].key + ".zengeo")).string(), package.package);
+        ASSERT_TRUE(written.Succeeded()) << written.message;
+    }
+    ASSERT_NO_FATAL_FAILURE(WriteAssembly());
+    asset::SceneImportRequest request{path.string()};
+    request.geometryPageDirectory       = directory.string();
+    const asset::SceneLoadResult loaded = asset::LoadScene(request);
+    ASSERT_TRUE(loaded.scene) << loaded.error;
+    ASSERT_TRUE(loaded.asset);
+    EXPECT_EQ(loaded.asset->meshes[1].primitives.front().firstVertex, 0u);
+    ASSERT_TRUE(loaded.scene->geometryPages);
+    const HeapVector<asset::GeometryModel>& models = loaded.scene->geometryPages->models;
+    ASSERT_EQ(models.size(), 2u);
+    EXPECT_EQ(loaded.scene->scene->GetRenderableCount(), 3u);
+    for (uint32_t i = 0; i < models.size(); ++i)
+    {
+        EXPECT_EQ(models[i].firstMesh, i);
+        EXPECT_EQ(models[i].revision, assembly.models[i].identity);
+        const std::span<const zenasset::GeometryLevel> levels = models[i].pages.Levels();
+        ASSERT_GE(levels.size(), 2u);
+        EXPECT_EQ(levels[0].vertexCount, i == 0 ? 25u : 81u);
+    }
+    EXPECT_EQ(models[0].uvSlots[1], 2u);
+    EXPECT_EQ(models[1].uvSlots[0], 1u);
+    const asset::SceneGeometryPages& pages = *loaded.scene->geometryPages;
+    ASSERT_EQ(pages.sections.size(), 2u);
+    EXPECT_EQ(pages.sections[0].placements.size(), 2u);
+    EXPECT_EQ(pages.sections[1].placements.size(), 1u);
+    EXPECT_LT(loaded.scene->vertices.size(), loaded.asset->vertices.size());
+    EXPECT_LT(loaded.scene->indices.size(), loaded.asset->indices.size());
+    const sg::SceneAssetData& data = loaded.scene->scene->GetAssetData();
+    ASSERT_EQ(data.vertexTexCoords.size(), loaded.scene->vertices.size());
+    size_t indexCount = 0;
+    for (const asset::GeometrySection& range : pages.sections)
+    {
+        const zenasset::GeometryLevel& coarse  = pages.Levels(range).back();
+        indexCount                            += coarse.indexCount;
+        const uint32_t            baseVertex   = static_cast<uint32_t>(loaded.scene->vertices.size());
+        zenasset::Cancellation    stop;
+        const rc::GeometryPayload detail =
+            rc::GeometryPayload::Read(models[range.model], range.firstPage, baseVertex, 3, {}, stop);
+        ASSERT_TRUE(detail.status.Succeeded()) << detail.status.message;
+        ASSERT_EQ(detail.uv.size(), pages.Levels(range).front().vertexCount * 3);
+        ASSERT_EQ(detail.streams.indices.size(), pages.Levels(range).front().indexCount);
+        for (uint32_t absolute : detail.streams.indices)
+        {
+            ASSERT_GE(absolute, baseVertex);
+            const uint32_t vertex = absolute - baseVertex;
+            ASSERT_LT(vertex, detail.streams.vertices.size());
+            EXPECT_EQ(detail.uv[3 * vertex + range.model], Vec2(detail.streams.vertices[vertex].pos));
+            EXPECT_EQ(detail.uv[3 * vertex + 2], range.model == 0 ? Vec2(0.7f) : Vec2(0));
+        }
+        stop.Cancel();
+        EXPECT_EQ(rc::GeometryPayload::Read(models[range.model], range.firstPage, baseVertex, 3, {}, stop).status.code,
+                  zenasset::StatusCode::Cancelled);
+        for (const sg::SubMesh* sub : range.bindings)
+        {
+            EXPECT_EQ(sub->GetIndexCount(), coarse.indexCount);
+            EXPECT_EQ(sub->GetFirstIndex(), range.fallback.firstIndex);
+            EXPECT_EQ(sub->GetMaterialIndex(), range.model);
+        }
+        for (uint32_t i = 0; i < coarse.indexCount; ++i)
+        {
+            const uint32_t vertex = loaded.scene->indices[range.fallback.firstIndex + i];
+            ASSERT_LT(vertex, loaded.scene->vertices.size());
+            const Vec3 point(loaded.scene->vertices[vertex].pos);
+            ASSERT_EQ(data.vertexTexCoords[vertex].size(), 3u);
+            EXPECT_EQ(data.vertexTexCoords[vertex][range.model], Vec2(point));
+            EXPECT_EQ(data.vertexTexCoords[vertex][2], range.model == 0 ? Vec2(0.7f) : Vec2(0));
+        }
+    }
+    EXPECT_EQ(loaded.scene->indices.size(), indexCount);
+    request.path                        = (directory / assembly.models[0].path).string();
+    request.retainCanonicalAsset        = false;
+    const asset::SceneLoadResult single = asset::LoadScene(request);
+    ASSERT_TRUE(single.scene) << single.error;
+    ASSERT_TRUE(single.scene->geometryPages);
+    ASSERT_EQ(single.scene->geometryPages->models.size(), 1u);
+    EXPECT_EQ(single.scene->geometryPages->models.front().uvSlots[1], 1u);
+    ASSERT_NO_FATAL_FAILURE(StoreModel(0, AssemblyTriangle("edited", true)));
+    const asset::SceneLoadResult stale = asset::LoadScene(request);
+    EXPECT_FALSE(stale.scene);
+    EXPECT_EQ(stale.status, asset::SceneImportStatus::InvalidData);
+    request.geometryPageDirectory.clear();
+    EXPECT_TRUE(asset::LoadScene(request).scene);
 }
 
 TEST_F(SceneAssemblyTest, LargerGeometryLoadsFirstWithoutChangingResourceOrInstanceOrder)
@@ -603,4 +670,432 @@ TEST_F(SceneAssemblyTest, RemapsSkinsMorphsAndTypedAnimationTargetsForRepeatedIn
         const uint32_t absent = morph.mesh == 0 ? 1 : 0;
         EXPECT_TRUE(morph.targets[0].texCoords[absent].empty());
     }
+}
+
+TEST_F(SceneAssemblyTest, SharesIdenticalCookedImagesAcrossPackagesWhileKeepingSlotsAndDifferingPixelsDistinct)
+{
+    VerifyCrossPackageImageSharing(false);
+}
+
+TEST_F(SceneAssemblyTest, SharesIdenticalIndexedDirectoryImagesAcrossPackagesWhileKeepingSlotsDistinct)
+{
+    VerifyCrossPackageImageSharing(true);
+}
+
+TEST_F(SceneAssemblyTest, IndexedRuntimeCanReadSharedTailWithoutTouchingCorruptFinePixels)
+{
+    zenasset::Scene                        first  = AssemblyTriangle("first", true);
+    zenasset::Scene                        second = AssemblyTriangle("second", false);
+    std::shared_ptr<zenasset::ImagePixels> pixels = std::make_shared<zenasset::ImagePixels>();
+    pixels->width = pixels->height = 256;
+    pixels->mips.resize(3);
+    pixels->mips[0].resize(256 * 256 * 4, 17);
+    pixels->mips[1].resize(128 * 128 * 4, 29);
+    pixels->mips[2].resize(64 * 64 * 4, 41);
+    first.images[0] = second.images[0] = {"shared", pixels};
+    zenasset::SceneWriteOptions options;
+    options.directoryLayout = options.indexedImageMips = true;
+    ASSERT_NO_FATAL_FAILURE(StoreModel(0, first, options));
+    ASSERT_NO_FATAL_FAILURE(StoreModel(1, second, options));
+    assembly.instances.push_back({"one", "first"});
+    assembly.instances.push_back({"two", "second"});
+    ASSERT_NO_FATAL_FAILURE(WriteAssembly());
+
+    // With raw chunks the file midpoint lies well inside the first (largest) level.
+    const zenasset::PackageResult package = zenasset::OpenPackage((directory / "first.zenasset").string());
+    ASSERT_TRUE(package.status.Succeeded());
+    std::filesystem::path part;
+    uint64_t              storedBytes = 0;
+    for (const zenasset::ResourceRecord& record : package.package->Resources())
+    {
+        if (record.type == zenasset::ResourceType::Image)
+        {
+            ASSERT_EQ(record.codec, zenasset::TransportCodec::MipRanges);
+            storedBytes = record.storedBytes;
+            part        = directory / package.package->PartPath(record.id);
+        }
+    }
+    ASSERT_GT(storedBytes, pixels->mips[0].size());
+    ASSERT_LT(storedBytes, 2 * pixels->mips[0].size());
+    {
+        std::fstream file(part, std::ios::in | std::ios::out | std::ios::binary);
+        file.seekp(static_cast<std::streamoff>(storedBytes / 2));
+        file.put('x');
+        file.close();
+        ASSERT_TRUE(file.good());
+    }
+    asset::SceneImportRequest request{path.string()};
+    request.retainCanonicalAsset = false;
+    EXPECT_FALSE(asset::LoadScene(request).scene);
+    request.deferIndexedPayloads  = true;
+    asset::SceneLoadResult loaded = asset::LoadScene(request);
+    ASSERT_TRUE(loaded.scene) << loaded.error;
+    const HeapVector<sg::Texture*>& textures = loaded.scene->scene->GetComponents<sg::Texture>();
+    ASSERT_GE(textures.size(), 4u);
+    const SharedPtr<const asset::ImagePixels, MultiThreadCounter> descriptor = textures[0]->pixels;
+    ASSERT_TRUE(descriptor && descriptor->payloadSource);
+    EXPECT_EQ(descriptor.Get(), textures[2]->pixels.Get());
+    loaded.scene.Reset();
+
+    asset::ImageReadRequest range;
+    range.firstLevel                  = 2;
+    range.levelCount                  = 1;
+    range.maxBytes                    = 128 * 1024;
+    const asset::ImageReadResult tail = descriptor->payloadSource->ReadLevels(range);
+    ASSERT_TRUE(tail.pixels) << tail.error;
+    ASSERT_EQ(tail.pixels->width, 64u);
+    ASSERT_EQ(tail.pixels->mips.size(), 1u);
+    EXPECT_EQ(tail.decodedBytes, pixels->mips[2].size());
+    EXPECT_LT(tail.storedBytesRead, storedBytes / 8);
+    ASSERT_EQ(tail.pixels->mips[0].size(), pixels->mips[2].size());
+    EXPECT_EQ(tail.pixels->mips[0].back(), 41u);
+    range.firstLevel                  = 0;
+    range.maxBytes                    = 4u << 20;
+    const asset::ImageReadResult fine = descriptor->payloadSource->ReadLevels(range);
+    EXPECT_FALSE(fine.pixels);
+    EXPECT_FALSE(fine.error.empty());
+    EXPECT_EQ(tail.pixels->mips[0].back(), 41u);
+}
+
+
+TEST(WorldPartition, MovingRenderOriginPreservesLocalDetailAcrossReversalsAndTeleports)
+{
+    for (double offset : {0., 100., 10000., 1000000.})
+    {
+        const glm::dvec3  anchor(offset + .015625, 8, -offset);
+        asset::WorldFrame frame{anchor, anchor, .125};
+        const glm::dvec3  east = anchor + glm::dvec3(120.00390625, 1, -2);
+        const glm::dvec3  west = anchor - glm::dvec3(120, 0, 0);
+        ASSERT_TRUE(frame.Follow(east, 120));
+        EXPECT_FLOAT_EQ(frame.Relative(east).x, .00390625f / 8);
+        EXPECT_EQ(frame.Absolute(frame.Relative(east)), east);
+        const glm::dvec3 snapped = frame.origin;
+        ASSERT_TRUE(frame.Follow(anchor + glm::dvec3(58, 0, 0), 120));
+        EXPECT_EQ(frame.origin, snapped);
+        ASSERT_TRUE(frame.Follow(west, 120));
+        EXPECT_EQ(frame.Relative(west), Vec3(0));
+        ASSERT_TRUE(frame.Follow(anchor + glm::dvec3(1e6, 0, -1e6), 120));
+        EXPECT_LE(glm::length(frame.Relative(anchor + glm::dvec3(1e6, 0, -1e6))), 11.f);
+        ASSERT_TRUE(frame.Follow(anchor, 120));
+        EXPECT_EQ(frame.origin, anchor);
+        EXPECT_FALSE(frame.Follow(glm::dvec3(std::numeric_limits<double>::infinity()), 120));
+        EXPECT_FALSE(frame.Follow(glm::dvec3(1e100), 0));
+        EXPECT_FALSE(frame.Follow(glm::dvec3(1e100), 120));
+        EXPECT_EQ(frame.origin, anchor);
+    }
+}
+
+TEST(WorldPartition, OverhangsSweptInterestsAndIndependentReleaseDistances)
+{
+    zenasset::WorldIndex world;
+    world.cellMeters = 120;
+    world.gridZ      = -60;
+    world.cells.resize(4);
+    world.cells[0].persistent = true;
+    for (int32_t i = 1; i < 4; ++i)
+    {
+        world.cells[i].x      = i - 2;
+        world.cells[i].bounds = {{-60, -1, -10}, {60, 10, 10}};
+    }
+    world.cells[1].bounds.max.x = 66;
+    HeapVector<asset::WorldActivation> selected, moved;
+    for (double base : {0., 100., 10000., 1000000.015625})
+    {
+        world.origin           = {base, base, -base};
+        const glm::dvec3 point = asset::WorldOrigin(world) + glm::dvec3(5.999, 3, 0);
+        zenasset::Mat4   local, relative;
+        local[3].x = 59.875f;
+        ASSERT_TRUE(asset::RelativePlacement(local, asset::RelativeCellOrigin(world, world.cells[1], point), relative));
+        EXPECT_FLOAT_EQ(relative[3].x, -6.124f);
+        EXPECT_FLOAT_EQ(relative[3].y, -3);
+        asset::WorldInterest       view{point, 0., 8.};
+        const asset::WorldInterest destination{point + glm::dvec3(180, 0, 0), 0., 0., asset::WorldCollision};
+        const asset::WorldInterest interests[] = {view, destination};
+        ASSERT_TRUE(asset::SelectWorldCells(world, interests, {}, selected).Succeeded());
+        ASSERT_EQ(selected.size(), 4u);
+        EXPECT_EQ(selected[0].uses, asset::WorldRender | asset::WorldCollision);
+        EXPECT_EQ(selected[1].uses, asset::WorldRender);
+        EXPECT_EQ(selected[3].uses, asset::WorldCollision);
+        view.position.x += .002;
+        view.uses        = asset::WorldRender | asset::WorldNavigation;
+        ASSERT_TRUE(asset::SelectWorldCells(world, {&view, 1}, {selected.data(), selected.size()}, moved).Succeeded());
+        ASSERT_EQ(moved.size(), 3u);
+        EXPECT_EQ(moved[1].uses, asset::WorldRender);
+        EXPECT_EQ(moved[2].uses, view.uses);
+        view.position.x += 8;
+        ASSERT_TRUE(asset::SelectWorldCells(world, {&view, 1}, {selected.data(), selected.size()}, moved).Succeeded());
+        ASSERT_EQ(moved.size(), 2u);
+        EXPECT_EQ(moved[1].cell, 2u);
+        view.position.x        += 300;
+        view.metersPerSecond.x  = -500;
+        view.leadSeconds        = 1;
+        ASSERT_TRUE(asset::SelectWorldCells(world, {&view, 1}, {}, moved).Succeeded());
+        EXPECT_EQ(moved.size(), 4u);
+    }
+}
+
+
+namespace
+{
+zenasset::Status WaitForRead(asset::WorldStream& world)
+{
+    zenasset::Status                            status;
+    const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (status.Succeeded() && world.Loading() && std::chrono::steady_clock::now() < end)
+    {
+        std::this_thread::yield();
+        status = world.Poll();
+    }
+    EXPECT_FALSE(world.Loading());
+    return status;
+}
+} // namespace
+
+TEST_F(SceneAssemblyTest, OnlyNewlyRenderedModelsRequireAnUploadBeforeAcceptance)
+{
+    ASSERT_NO_FATAL_FAILURE(WriteAdjacentCells(false, true));
+    asset::WorldStream world;
+    ASSERT_TRUE(world.Open(path.string(), 4u << 20).Succeeded());
+    const glm::dvec3     origin  = asset::WorldOrigin(*world.Directory());
+    asset::WorldInterest views[] = {{origin + glm::dvec3(-60, 0, 0), 4, 8},
+                                    {origin + glm::dvec3(60, 0, 0), 4, 8, asset::WorldCollision}};
+    ASSERT_TRUE(world.Prime(views[0], zenasset::Cancellation{}).Succeeded());
+    ASSERT_TRUE(world.Request(views).Succeeded());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    ASSERT_EQ(world.Prepared()->openedModels, 1u);
+    ASSERT_TRUE(world.Resolve(world.Prepared()->generation, true));
+    views[1].uses = asset::WorldRender;
+    for (bool accept : {false, true})
+    {
+        ASSERT_TRUE(world.Request(views).Succeeded());
+        ASSERT_TRUE(WaitForRead(world).Succeeded());
+        ASSERT_TRUE(world.Prepared());
+        EXPECT_EQ(world.Prepared()->openedModels, 0u);
+        const uint64_t generation = world.Prepared()->generation;
+        EXPECT_TRUE(world.TakeUploads(generation - 1).empty());
+        EXPECT_FALSE(world.Resolve(generation, true));
+        HeapVector<asset::WorldModelUpload> uploads = world.TakeUploads(generation);
+        ASSERT_EQ(uploads.size(), 1u);
+        EXPECT_EQ(uploads[0].model, 1u);
+        const asset::LoadedScene& model = *uploads[0].source;
+        ASSERT_EQ(model.scene->GetRenderableCount(), 1u);
+        EXPECT_EQ(model.indices.size(), 3u);
+        EXPECT_EQ(model.scene->GetRenderableNodes()[0]->GetData().modelMatrix[3].x, 1.0f);
+        ASSERT_TRUE(world.Resolve(generation, accept));
+    }
+    ASSERT_TRUE(world.Request({views + 1, 1}).Succeeded());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    EXPECT_TRUE(world.TakeUploads(world.Prepared()->generation).empty());
+    EXPECT_TRUE(world.Resolve(world.Prepared()->generation, true));
+}
+
+TEST_F(SceneAssemblyTest, GrowingInterestPublishesUsefulInFlightCellsBeforeTheExtension)
+{
+    ASSERT_NO_FATAL_FAILURE(WriteAdjacentCells());
+    asset::WorldStream world;
+    ASSERT_TRUE(world.Open(path.string(), 4u << 20).Succeeded());
+    const glm::dvec3           origin  = asset::WorldOrigin(*world.Directory());
+    const asset::WorldInterest views[] = {{origin + glm::dvec3(-60, 0, 0), 4, 8}, {origin + glm::dvec3(60, 0, 0), 4, 8}};
+    ASSERT_TRUE(world.Request({views, 1}).Succeeded());
+    ASSERT_TRUE(world.Request(views).Succeeded());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    EXPECT_EQ(world.Prepared()->cells.size(), 1u);
+    ASSERT_TRUE(world.Resolve(world.Prepared()->generation, true));
+    EXPECT_TRUE(world.Loading());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    EXPECT_EQ(world.Prepared()->cells.size(), 2u);
+    EXPECT_EQ(world.Prepared()->openedModels, 0u);
+    EXPECT_EQ(world.Prepared()->openedCells, 1u);
+}
+
+TEST_F(SceneAssemblyTest, WorldTransitionsPinSharedRevisionsUntilTheLastCellAndSkipStaleReads)
+{
+    ASSERT_NO_FATAL_FAILURE(WriteAdjacentCells());
+    asset::WorldStream world;
+    ASSERT_TRUE(world.Open(path.string(), 4u << 20).Succeeded());
+    const glm::dvec3           origin  = asset::WorldOrigin(*world.Directory());
+    const asset::WorldInterest views[] = {{origin + glm::dvec3(-60, 0, 0), 4, 8}, {origin + glm::dvec3(60, 0, 0), 4, 8}};
+    ASSERT_TRUE(world.Request({views, 1}).Succeeded());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    const uint64_t first = world.Prepared()->generation;
+    ASSERT_TRUE(world.Resolve(first, true));
+    ASSERT_EQ(world.Active().models.size(), 2u);
+    ASSERT_TRUE(world.Active().models.contains(0) && world.Active().models.contains(1));
+    const std::weak_ptr<const zenasset::Scene>   car  = world.Active().models.find(0)->second.scene;
+    const std::weak_ptr<const zenasset::Package> tree = world.Active().models.find(1)->second.package;
+    ASSERT_TRUE(world.Request(views).Succeeded());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    EXPECT_EQ(world.Prepared()->openedModels, 0u);
+    EXPECT_EQ(world.Prepared()->models.find(0)->second.references, 2u);
+    EXPECT_EQ(world.Prepared()->models.find(1)->second.package, tree.lock());
+    EXPECT_EQ(world.Prepared()->retainedBytes, world.Active().retainedBytes + world.Prepared()->addedBytes);
+    EXPECT_FALSE(world.Resolve(first, true));
+    ASSERT_TRUE(world.Resolve(world.Prepared()->generation, false));
+    EXPECT_EQ(world.Active().generation, first);
+    ASSERT_TRUE(world.Request(views).Succeeded());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    ASSERT_TRUE(world.Resolve(world.Prepared()->generation, true));
+    ASSERT_TRUE(world.Request({views + 1, 1}).Succeeded());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    ASSERT_TRUE(world.Resolve(world.Prepared()->generation, true));
+    EXPECT_EQ(world.Active().models.find(0)->second.scene, car.lock());
+    EXPECT_EQ(world.Active().models.find(1)->second.references, 1u);
+    EXPECT_EQ(world.Active().openedCells, 0u);
+    ASSERT_TRUE(world.Request({views, 1}).Succeeded());
+    ASSERT_TRUE(world.Request({}).Succeeded());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    EXPECT_TRUE(world.Prepared()->cells.empty());
+    ASSERT_TRUE(world.Resolve(world.Prepared()->generation, true));
+    EXPECT_TRUE(car.expired());
+    EXPECT_TRUE(tree.expired());
+    EXPECT_EQ(world.Active().retainedBytes, 0u);
+    ASSERT_TRUE(world.Request(views).Succeeded());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    EXPECT_EQ(world.Prepared()->openedModels, 2u);
+    ASSERT_TRUE(world.Resolve(world.Prepared()->generation, true));
+    ASSERT_TRUE(world.Request({views, 1}).Succeeded());
+    // Shutdown owns cancellation and joining even when a transition is outstanding.
+}
+
+TEST_F(SceneAssemblyTest, MissingCellAndInsufficientDecodeSpaceLeaveTheLiveSetIntact)
+{
+    ASSERT_NO_FATAL_FAILURE(WriteAdjacentCells());
+    asset::WorldStream world;
+    ASSERT_TRUE(world.Open(path.string(), 4u << 20).Succeeded());
+    const glm::dvec3           origin  = asset::WorldOrigin(*world.Directory());
+    const asset::WorldInterest views[] = {{origin + glm::dvec3(-60, 0, 0), 4, 8}, {origin + glm::dvec3(60, 0, 0), 4, 8}};
+    ASSERT_TRUE(world.Request({views, 1}).Succeeded());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    ASSERT_TRUE(world.Resolve(world.Prepared()->generation, true));
+    const uint64_t     generation = world.Active().generation;
+    asset::WorldStream limited;
+    ASSERT_TRUE(limited.Open(path.string(), world.DirectoryBytes() + world.Active().retainedBytes - 1).Succeeded());
+    ASSERT_TRUE(limited.Request({views, 1}).Succeeded());
+    EXPECT_EQ(WaitForRead(limited).code, zenasset::StatusCode::ResourceLimit);
+    EXPECT_FALSE(limited.Prepared());
+    EXPECT_TRUE(limited.Active().cells.empty());
+    std::error_code error;
+    ASSERT_TRUE(std::filesystem::remove(directory / zenasset::CellFileName(world.Directory()->cells[1]), error));
+    ASSERT_TRUE(world.Request(views).Succeeded());
+    EXPECT_FALSE(WaitForRead(world).Succeeded());
+    EXPECT_EQ(world.Active().generation, generation);
+    EXPECT_FALSE(world.Prepared());
+    EXPECT_TRUE(world.Active().cells.contains(0));
+    ASSERT_TRUE(world.Request(views).Succeeded());
+    EXPECT_FALSE(world.Loading());
+    // A different interest takes effect immediately despite the failed read.
+    ASSERT_TRUE(world.Request({}).Succeeded());
+    ASSERT_TRUE(WaitForRead(world).Succeeded());
+    ASSERT_TRUE(world.Prepared());
+    ASSERT_TRUE(world.Resolve(world.Prepared()->generation, true));
+    EXPECT_TRUE(world.Active().cells.empty());
+}
+
+
+TEST_F(SceneAssemblyTest, LoadedWorldUsesTheSameFrameForOneCellAndTwo)
+{
+    ASSERT_NO_FATAL_FAILURE(WriteAdjacentCells());
+    asset::SceneImportRequest request{path.string()};
+    request.retainCanonicalAsset = false;
+    request.world.center         = Vec3(-20, 0, 0);
+    request.world.scale          = .125f;
+    request.world.eye            = Vec3(-5, 0, 0);
+    for (double radius : {8., 150.})
+    {
+        request.world.radiusMeters    = radius;
+        asset::SceneLoadResult loaded = asset::LoadScene(request);
+        ASSERT_TRUE(loaded.scene) << loaded.error;
+        ASSERT_TRUE(loaded.scene->world);
+        ASSERT_EQ(loaded.scene->world->Active().cells.size(), radius < 120 ? 1u : 2u);
+        sg::Scene& scene = *loaded.scene->scene;
+        sys::SceneEditor::ApplySceneFrame(&scene, loaded.scene->normalizationCenter, loaded.scene->normalizationScale);
+        ASSERT_EQ(scene.GetRenderableCount(), radius < 120 ? 2u : 4u);
+        const sg::Node* car = scene.GetRenderableNodes()[0];
+        EXPECT_FLOAT_EQ(car->GetData().modelMatrix[3].x, -4.75f);
+        if (radius > 120)
+        {
+            EXPECT_FLOAT_EQ(scene.GetRenderableNodes()[2]->GetData().modelMatrix[3].x, 10.25f);
+        }
+    }
+}
+
+
+TEST_F(SceneAssemblyTest, PlayerTravelRequiresLandingAndAcceptanceAcrossUnloadAndReload)
+{
+    ASSERT_NO_FATAL_FAILURE(WriteAdjacentCells(true));
+    asset::WorldStream stream;
+    ASSERT_TRUE(stream.Open(path.string(), 4u << 20).Succeeded());
+    const glm::dvec3           origin = asset::WorldOrigin(*stream.Directory());
+    const glm::dvec3           west   = origin + glm::dvec3(-57, 0, 1);
+    const glm::dvec3           east   = origin + glm::dvec3(63, 0, 1);
+    const glm::dvec3           wall   = origin + glm::dvec3(64.25, 0, 1);
+    const asset::WorldInterest view{west, 4, 6};
+    sys::WorldActors&          actors = stream.Actors();
+    ASSERT_TRUE(actors.Insert("player", {west}));
+    EXPECT_FALSE(actors.Insert("player", {east}));
+    ASSERT_TRUE(actors.Link("player", "optional"));
+    const sys::WorldActor* player = actors.Find("player");
+    ASSERT_NE(player, nullptr);
+    ASSERT_TRUE(actors.Travel("player", east));
+    ASSERT_TRUE(stream.Request({&view, 1}).Succeeded());
+    ASSERT_TRUE(actors.Travel("player", wall));
+    ASSERT_TRUE(stream.Request({&view, 1}).Succeeded());
+    ASSERT_TRUE(WaitForRead(stream).Succeeded());
+    ASSERT_TRUE(stream.Prepared());
+    EXPECT_EQ(stream.Prepared()->cells.size(), 2u);
+    ASSERT_TRUE(stream.Resolve(stream.Prepared()->generation, true));
+    EXPECT_EQ(actors.State(), sys::TravelState::Obstructed);
+    EXPECT_EQ(player->position, west);
+    ASSERT_TRUE(actors.Travel("player", east + glm::dvec3(0, .25, 0)));
+    ASSERT_TRUE(stream.Request({&view, 1}).Succeeded());
+    ASSERT_TRUE(WaitForRead(stream).Succeeded());
+    ASSERT_TRUE(stream.Prepared());
+    ASSERT_TRUE(stream.Prepared()->landing.clear);
+    ASSERT_TRUE(stream.Resolve(stream.Prepared()->generation, false));
+    EXPECT_EQ(player->position, west);
+    ASSERT_TRUE(stream.Request({&view, 1}).Succeeded());
+    ASSERT_TRUE(WaitForRead(stream).Succeeded());
+    ASSERT_TRUE(stream.Prepared());
+    ASSERT_TRUE(stream.Resolve(stream.Prepared()->generation, true));
+    EXPECT_EQ(player->position, east);
+    EXPECT_EQ(actors.State(), sys::TravelState::Arrived);
+    ASSERT_TRUE(stream.Request({&view, 1}).Succeeded());
+    ASSERT_TRUE(WaitForRead(stream).Succeeded());
+    ASSERT_TRUE(stream.Prepared());
+    ASSERT_TRUE(stream.Resolve(stream.Prepared()->generation, true));
+    EXPECT_EQ(stream.Active().Uses(1), asset::WorldCollision | asset::WorldSimulation);
+    EXPECT_EQ(stream.Active().Uses(0), asset::WorldRender);
+    actors.ReleaseControl();
+    ASSERT_TRUE(stream.Request({&view, 1}).Succeeded());
+    ASSERT_TRUE(WaitForRead(stream).Succeeded());
+    ASSERT_TRUE(stream.Prepared());
+    ASSERT_TRUE(stream.Resolve(stream.Prepared()->generation, true));
+    EXPECT_EQ(stream.Active().cells.size(), 1u);
+    EXPECT_FALSE(actors.Find(player->neighbor));
+    ASSERT_TRUE(actors.Travel("player", west));
+    ASSERT_TRUE(stream.Request({&view, 1}).Succeeded());
+    ASSERT_TRUE(WaitForRead(stream).Succeeded());
+    ASSERT_TRUE(stream.Prepared());
+    actors.CancelTravel();
+    ASSERT_TRUE(stream.Resolve(stream.Prepared()->generation, true));
+    EXPECT_EQ(player->position, east);
+    ASSERT_TRUE(actors.Travel("player", east));
+    ASSERT_TRUE(stream.Request({&view, 1}).Succeeded());
+    ASSERT_TRUE(WaitForRead(stream).Succeeded());
+    ASSERT_TRUE(stream.Prepared());
+    ASSERT_TRUE(stream.Resolve(stream.Prepared()->generation, true));
+    EXPECT_EQ(actors.Find("player"), player);
+    EXPECT_EQ(player->neighbor, "optional");
+    EXPECT_EQ(actors.State(), sys::TravelState::Arrived);
 }

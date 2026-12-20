@@ -57,7 +57,7 @@ TEST_P(RasterComputeGPUTest, SceneFrustumCullWritesConservativeCommandsWithinThe
         Mat4 projection   = projectionType == 0 ? glm::perspective(glm::radians(90.0f), 1.0f, 1.0f, 10.0f)
                                                 : glm::ortho(-3.0f, 3.0f, -3.0f, 3.0f, 1.0f, 10.0f);
         projection[1][1] *= -1.0f;
-        for (uint32_t cameraPose = 0; cameraPose < 2; ++cameraPose)
+        for (uint32_t cameraPose = 0; cameraPose < 3; ++cameraPose)
         {
             // The second camera rotates axes exactly and translates the same analytic fixture.
             Mat4 camera(1);
@@ -65,7 +65,9 @@ TEST_P(RasterComputeGPUTest, SceneFrustumCullWritesConservativeCommandsWithinThe
             {
                 camera[0] = Vec4(0, 0, -1, 0);
                 camera[2] = Vec4(1, 0, 0, 0);
-                camera[3] = Vec4(4, -2, 7, 1);
+                // A large translation must not expand the plane tolerance
+                // enough to keep the box wholly in front of the near plane.
+                camera[3] = cameraPose == 1 ? Vec4(4, -2, 7, 1) : Vec4(32768, -16384, 8192, 1);
             }
             for (uint32_t population = 0; population < 4; ++population)
             {
@@ -94,8 +96,7 @@ TEST_P(RasterComputeGPUTest, SceneFrustumCullWritesConservativeCommandsWithinThe
                 }
                 RHIBuffer* input = Buffer(total * sizeof(GBufferDrawData), RHIBufferAllocateType::eCPUWrite, draws.data());
                 ASSERT_NE(input, nullptr);
-                FrustumCullUniformData uniform{};
-                uniform.projectionView = projection * glm::inverse(camera);
+                const FrustumCullUniformData uniform(glm::inverse(camera), projection);
                 const glm::uvec4 range(first, population == 3 ? 0 : count, 0, 0);
                 const uint32_t   groupCount = (count + ZEN_SCENE_CULL_GROUP_SIZE - 1) / ZEN_SCENE_CULL_GROUP_SIZE;
                 const glm::uvec3 groups     = cameraPose == 0 ? glm::uvec3(1, groupCount, 1) : glm::uvec3(1, 1, groupCount);

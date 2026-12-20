@@ -51,7 +51,7 @@ TEST_P(RasterComputeGPUTest, ForwardClustersKeepNearPlanesAndOddDepthEdgesConser
             ASSERT_TRUE(pyramid);
             const RDGBuffer visible =
                 AddForwardClusterVisibility(*device, graph, graph.GetResourceManager()->ImportBuffer(input),
-                                            static_cast<uint32_t>(bounds.size()), pyramid, Mat4(1.0f));
+                                            static_cast<uint32_t>(bounds.size()), pyramid, FrustumCullUniformData{});
             graph.AddTransferPass("ReadForwardVisibility")
                 .CopyBuffer(visible, graph.GetResourceManager()->ImportBuffer(readback),
                             {0, 0, bounds.size() * sizeof(uint32_t)})

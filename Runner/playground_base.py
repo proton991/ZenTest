@@ -63,7 +63,7 @@ def capture_view_zenapp(
         f'--width={view.width}',
         f'--height={view.height}',
         f'--backend={backend}',
-        '--gi-method=screen-probes',
+        '--gi-method=per-pixel-diffuse',
         '--no-ui',
         '--vsync=0',
         '--async-compute=0',

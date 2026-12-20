@@ -168,7 +168,7 @@ TEST_F(RenderCoreTest, ForwardBlendDrawsTrianglesUntilADeclinedSortedUploadSucce
     node.AddComponent(&mesh);
     node.SetData(0, Mat4(1.0f));
     source.AddRenderableNode(&node);
-    SceneData data;
+    SceneData data{};
     data.pScene = &source;
     RenderScene              scene(device, data);
     DeferredLightingRenderer lighting(device);
@@ -259,7 +259,7 @@ TEST_F(RenderCoreTest, GBufferGroupsOpaqueMaskedAndMirroredDrawsWithoutChangingF
         nodes.back()->SetData(index, transform);
         source.AddRenderableNode(nodes.back().Get());
     }
-    SceneData data;
+    SceneData data{};
     data.pScene = &source;
     RenderScene              scene(device, data);
     DeferredLightingRenderer lighting(device);

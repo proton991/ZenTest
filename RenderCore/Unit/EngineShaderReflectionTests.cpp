@@ -18,8 +18,7 @@ constexpr uint32_t kNoDeviceSetLimit = std::numeric_limits<uint32_t>::max();
 
 TEST(ShaderReflectionTests, RasterAndGIKeepMaterialNormalEncodingLayout)
 {
-    for (const char* path :
-         {"SceneRenderer/offscreen.frag.spv", "VoxelGI/voxelization.comp.spv", "VoxelGI/distance_field_coverage.comp.spv"})
+    for (const char* path : {"SceneRenderer/offscreen.frag.spv", "DistanceField/distance_field_coverage.comp.spv"})
     {
         SCOPED_TRACE(path);
         const HeapVector<uint8_t> code = platform::FileSystem::LoadSpvFile(path);
@@ -160,75 +159,6 @@ TEST(ShaderReflectionTests, SceneShadersKeepEveryBindingInItsDescriptorSet)
     EXPECT_FALSE(sampling.stageFlags.HasFlag(RHIShaderStageFlagBits::eVertex));
 }
 
-TEST(ShaderReflectionTests, VoxelShaderInitializesAllDescriptorSets)
-{
-    RefCountPtr<zen::RHIShaderGroupSPIRV> spirv = MakeRefCountPtr<RHIShaderGroupSPIRV>();
-
-    spirv->SetStageSPIRV(RHIShaderStage::eCompute, platform::FileSystem::LoadSpvFile("VoxelGI/voxelization.comp.spv"));
-
-    RHIShaderGroupInfo info{};
-
-    EXPECT_TRUE(RHIShaderUtil::ReflectShaderGroupInfo(spirv, kNoDeviceSetLimit, info));
-
-    // Set 4 holds the owner and class-owner volumes.
-    const uint32_t bindingCounts[] = {2, 1, 0, 6, 2};
-
-    ASSERT_EQ(info.SRDTable.size(), std::size(bindingCounts));
-
-    for (uint32_t set = 0; set < std::size(bindingCounts); ++set)
-    {
-        ASSERT_EQ(info.SRDTable[set].size(), bindingCounts[set]);
-
-        for (zen::RHIShaderResourceDescriptor const& descriptor : info.SRDTable[set])
-        {
-            EXPECT_EQ(descriptor.set, set);
-
-            EXPECT_TRUE(descriptor.stageFlags.HasFlag(RHIShaderStageFlagBits::eCompute));
-        }
-    }
-
-    const RHIShaderResourceDescriptor& uv = info.SRDTable[3][5];
-
-    EXPECT_EQ(uv.name, "UVBuffer");
-
-    EXPECT_EQ(uv.binding, 5u);
-
-    EXPECT_EQ(uv.type, RHIShaderResourceType::eStorageBuffer);
-
-    EXPECT_FALSE(uv.writable);
-}
-
-TEST(ShaderReflectionTests, SparseDescriptorSetsPreserveTheirShaderSetNumbers)
-{
-    RefCountPtr<zen::RHIShaderGroupSPIRV> spirv = MakeRefCountPtr<RHIShaderGroupSPIRV>();
-
-    spirv->SetStageSPIRV(RHIShaderStage::eFragment, platform::FileSystem::LoadSpvFile("VoxelGI/voxel_vis.frag.spv"));
-
-    RHIShaderGroupInfo info{};
-
-    EXPECT_TRUE(RHIShaderUtil::ReflectShaderGroupInfo(spirv, kNoDeviceSetLimit, info));
-
-    ASSERT_EQ(info.SRDTable.size(), 4u);
-
-    ASSERT_EQ(info.SRDTable[0].size(), 2u);
-
-    EXPECT_TRUE(info.SRDTable[0][0].bindless);
-
-    EXPECT_TRUE(info.SRDTable[0][1].bindless);
-
-    EXPECT_TRUE(info.SRDTable[1].empty());
-
-    EXPECT_TRUE(info.SRDTable[2].empty());
-
-    ASSERT_EQ(info.SRDTable[3].size(), 1u);
-
-    EXPECT_EQ(info.SRDTable[3][0].set, 3u);
-
-    EXPECT_EQ(info.SRDTable[3][0].binding, 0u);
-
-    EXPECT_EQ(info.SRDTable[3][0].type, RHIShaderResourceType::eStorageBuffer);
-}
-
 namespace
 {
 RHIShaderGroupInfo ReflectStage(RHIShaderStage stage, const char* path)
@@ -281,128 +211,12 @@ void ExpectWritable(const RHIShaderGroupInfo& info, NameID name, bool writable)
 }
 } // namespace
 
-TEST(ShaderReflectionTests, VoxelDrawReadersAndPreDrawWritersKeepDistinctAccess)
+
+TEST(ShaderReflectionTests, TemporalReSTIRReadsHistoryAndWritesAnIndependentReservoir)
 {
-    const RHIShaderGroupInfo draw = ReflectStage(RHIShaderStage::eFragment, "VoxelGI/voxel_vis.frag.spv");
-
-    ExpectWritable(draw, "InstanceColorBuffer", false);
-
-    const RHIShaderGroupInfo vertex = ReflectStage(RHIShaderStage::eVertex, "VoxelGI/voxel_vis.vert.spv");
-
-    ExpectWritable(vertex, "InstanceBuffer", false);
-
-    const RHIShaderGroupInfo preDraw = ReflectStage(RHIShaderStage::eCompute, "VoxelGI/voxel_pre_draw.comp.spv");
-
-    ExpectWritable(preDraw, "voxelTexture", false);
-
-    ExpectWritable(preDraw, "InstancePositionBuffer", true);
-
-    ExpectWritable(preDraw, "InstanceColorBuffer", true);
-
-    ExpectWritable(preDraw, "IndirectBuffer", true);
-}
-
-TEST(ShaderReflectionTests, ComputeVoxelizerBindingsMatchProducerAndConsumerAccess)
-{
-    const RHIShaderGroupInfo producer = ReflectStage(RHIShaderStage::eCompute, "VoxelGI/voxelization.comp.spv");
-
-    const RHIShaderGroupInfo resolve  = ReflectStage(RHIShaderStage::eCompute, "VoxelGI/resolve_surface.comp.spv");
-
-    for (const RHIShaderGroupInfo* shader : {&producer, &resolve})
-    {
-        for (NameID name : {"VertexBuffer", "IndexBuffer", "NodeBuffer", "TriangleRecords", "MaterialBuffer"})
-        {
-            ExpectWritable(*shader, name, false);
-        }
-    }
-
-    ExpectWritable(producer, "voxelOwner", true);
-
-    ExpectWritable(resolve, "voxelOwner", false);
-
-    for (NameID name : {"voxelAlbedo", "voxelNormal", "voxelEmissive"})
-    {
-        ExpectWritable(resolve, name, true);
-    }
-}
-
-TEST(ShaderReflectionTests, VoxelAtomicAndRadianceWritesRemainWritable)
-{
-    const RHIShaderGroupInfo inject = ReflectStage(RHIShaderStage::eCompute, "VoxelGI/inject_radiance.comp.spv");
-
-    ExpectWritable(inject, "voxelNormal", false);
-
-    ExpectWritable(inject, "voxelRadiance", true);
-
-    ExpectWritable(inject, "voxelEmissive", false);
-
-    // Class owners are elected beside the owners; the light-visibility cache is written by injection
-    // and only read by the trace.
-    ExpectWritable(ReflectStage(RHIShaderStage::eCompute, "VoxelGI/voxelization.comp.spv"), "voxelClassOwner", true);
-
-    ExpectWritable(ReflectStage(RHIShaderStage::eCompute, "VoxelGI/clear_owners.comp.spv"), "voxelClassOwner", true);
-
-    const RHIShaderGroupInfo meshInject = ReflectStage(RHIShaderStage::eCompute, "VoxelGI/inject_mesh_radiance.comp.spv");
-
-    ExpectWritable(meshInject, "voxelClassOwner", false);
-
-    ExpectWritable(meshInject, "LightVisibilityCache", true);
-
-    // Every injection writes the cache, so the graph knows its contents even without mesh light visibility.
-    ExpectWritable(inject, "LightVisibilityCache", true);
-
-    const RHIShaderGroupInfo hardwareTrace = ReflectStage(RHIShaderStage::eCompute, "VoxelGI/hybrid_trace_hardware.comp.spv");
-    const RHIShaderGroupInfo fieldTrace    = ReflectStage(RHIShaderStage::eCompute, "VoxelGI/hybrid_trace_field.comp.spv");
-
-    // HW hit lighting has no voxel cache; Compute field tracing reads it.
-    for (NameID name : {"HitLightCache", "HitLightCachePrevious", "hitReflectance"})
-    {
-        EXPECT_EQ(FindBinding(hardwareTrace, name), nullptr);
-        ExpectWritable(fieldTrace, name, false);
-    }
-
-    const RHIShaderGroupInfo reset = ReflectStage(RHIShaderStage::eCompute, "VoxelGI/reset_voxel_texture.comp.spv");
-
-    ExpectWritable(reset, "voxelTexture", true);
-
-    for (const char* path : {"VoxelGI/reset_compute_indirect.comp.spv", "VoxelGI/reset_draw_indirect.comp.spv"})
-    {
-        ExpectWritable(ReflectStage(RHIShaderStage::eCompute, path), "IndirectBuffer", true);
-    }
-}
-
-namespace
-{
-void ExpectAccess(const RHIShaderGroupInfo& info, NameID name, bool readable, bool writable)
-{
-    SCOPED_TRACE(name.CStr());
-
-    const RHIShaderResourceDescriptor* binding = FindBinding(info, name);
-
-    ASSERT_NE(binding, nullptr);
-
-    EXPECT_EQ(binding->readable, readable);
-
-    EXPECT_EQ(binding->writable, writable);
-}
-} // namespace
-
-TEST(ShaderReflectionTests, VoxelWriteOnlyBindingsRetainPartialWriteSemantics)
-{
-    for (const char* path : {"VoxelGI/reset_compute_indirect.comp.spv", "VoxelGI/reset_draw_indirect.comp.spv"})
-    {
-        ExpectAccess(ReflectStage(RHIShaderStage::eCompute, path), "IndirectBuffer", false, true);
-    }
-
-    const RHIShaderGroupInfo preDraw = ReflectStage(RHIShaderStage::eCompute, "VoxelGI/voxel_pre_draw.comp.spv");
-
-    ExpectAccess(preDraw, "InstancePositionBuffer", false, true);
-
-    ExpectAccess(preDraw, "InstanceColorBuffer", false, true);
-
-    ExpectAccess(preDraw, "IndirectBuffer", true, true);
-
-    ExpectAccess(ReflectStage(RHIShaderStage::eCompute, "VoxelGI/reset_voxel_texture.comp.spv"), "voxelTexture", false, true);
+    const RHIShaderGroupInfo temporal = ReflectStage(RHIShaderStage::eCompute, "GI/per_pixel_restir.comp.spv");
+    ExpectWritable(temporal, "ReceiverReservoirs", false);
+    ExpectWritable(temporal, "UpdatedReservoirs", true);
 }
 
 TEST(ShaderReflectionTests, GBufferKeepsTheFullSceneVertexStride)
@@ -443,8 +257,7 @@ TEST(ShaderReflectionTests, HybridForwardLayersReadDeferredReceiverVisibility)
 {
     for (const char* path :
          {"SceneRenderer/forward_material_shadows.frag.spv", "SceneRenderer/forward_material_shadows_capture.frag.spv",
-          "SceneRenderer/forward_material_shadows_counts.frag.spv", "SceneRenderer/forward_material_hybrid.frag.spv",
-          "SceneRenderer/forward_material_hybrid_capture.frag.spv"})
+          "SceneRenderer/forward_material_hybrid.frag.spv", "SceneRenderer/forward_material_hybrid_capture.frag.spv"})
     {
         SCOPED_TRACE(path);
 
@@ -473,7 +286,7 @@ TEST(ShaderReflectionTests, HybridForwardLayersReadDeferredReceiverVisibility)
 // visibility variants, which DeferredLightingRenderer selects when a decal will read them.
 TEST(ShaderReflectionTests, OnlyVisibilityVariantsExportDeferredShadowRays)
 {
-    for (const char* name : {"hybrid_gi_shadows", "hybrid_gi_shadows_capture", "hybrid_gi_shadows_counts"})
+    for (const char* name : {"hybrid_gi_shadows", "hybrid_gi_shadows_capture"})
     {
         for (bool visibility : {false, true})
         {
@@ -512,89 +325,6 @@ TEST(ShaderReflectionTests, OnlyVisibilityVariantsExportDeferredShadowRays)
 
             spvReflectDestroyShaderModule(&module);
         }
-    }
-}
-
-TEST(ShaderReflectionTests, VoxelMipFilteringDeclaresSeparateReadAndWriteImages)
-{
-    for (const char* path : {"VoxelGI/filter_albedo.comp.spv", "VoxelGI/filter_radiance.comp.spv"})
-    {
-        const RHIShaderGroupInfo info = ReflectStage(RHIShaderStage::eCompute, path);
-
-        ExpectWritable(info, "sourceVolume", false);
-
-        ExpectWritable(info, "targetVolume", true);
-
-        ASSERT_NE(FindBinding(info, "sourceVolume"), nullptr);
-
-        EXPECT_EQ(FindBinding(info, "sourceVolume")->type, RHIShaderResourceType::eImage);
-    }
-}
-
-TEST(ShaderReflectionTests, VoxelVolumeWorkgroupsExposeSpecializationAndSafeDefaults)
-{
-    for (const char* path :
-         {"VoxelGI/clear_owners.comp.spv", "VoxelGI/resolve_albedo.comp.spv", "VoxelGI/resolve_surface.comp.spv",
-          "VoxelGI/sky_irradiance_field.comp.spv", "VoxelGI/inject_radiance.comp.spv", "VoxelGI/filter_albedo.comp.spv",
-          "VoxelGI/filter_radiance.comp.spv", "VoxelGI/voxel_pre_draw.comp.spv"})
-    {
-        SCOPED_TRACE(path);
-
-        const HeapVector<uint8_t> bytes = platform::FileSystem::LoadSpvFile(path);
-
-        ASSERT_FALSE(bytes.empty());
-
-        SpvReflectShaderModule module{};
-
-        ASSERT_EQ(spvReflectCreateShaderModule(bytes.size(), bytes.data(), &module), SPV_REFLECT_RESULT_SUCCESS);
-
-        const SpvReflectEntryPoint* entry = spvReflectGetEntryPoint(&module, "main");
-
-        EXPECT_NE(entry, nullptr);
-
-        if (entry != nullptr)
-        {
-            EXPECT_EQ(entry->local_size.x, ZEN_VOXEL_VOLUME_GROUP_SIZE);
-
-            EXPECT_EQ(entry->local_size.y, ZEN_VOXEL_VOLUME_GROUP_SIZE);
-
-            EXPECT_EQ(entry->local_size.z, ZEN_VOXEL_VOLUME_GROUP_SIZE);
-
-            EXPECT_LE(entry->local_size.x, 128u);
-
-            EXPECT_LE(entry->local_size.y, 128u);
-
-            EXPECT_LE(entry->local_size.z, 64u);
-
-            EXPECT_LE(uint64_t(entry->local_size.x) * entry->local_size.y * entry->local_size.z, 128u);
-        }
-
-        spvReflectDestroyShaderModule(&module);
-
-        const RHIShaderGroupInfo info = ReflectStage(RHIShaderStage::eCompute, path);
-
-        ASSERT_EQ(info.specializationConstants.size(), 3u);
-
-        std::array<bool, 3> seen{};
-
-        for (const RHIShaderSpecializationConstant& constant : info.specializationConstants)
-        {
-            ASSERT_LT(constant.constantId, seen.size());
-
-            EXPECT_FALSE(seen[constant.constantId]);
-
-            seen[constant.constantId] = true;
-
-            EXPECT_EQ(constant.type, RHIShaderSpecializationConstantType::eInt);
-
-            EXPECT_EQ(constant.bits, ZEN_VOXEL_VOLUME_GROUP_SIZE);
-        }
-
-        EXPECT_TRUE(seen[ZEN_VOXEL_VOLUME_GROUP_X_ID]);
-
-        EXPECT_TRUE(seen[ZEN_VOXEL_VOLUME_GROUP_Y_ID]);
-
-        EXPECT_TRUE(seen[ZEN_VOXEL_VOLUME_GROUP_Z_ID]);
     }
 }
 

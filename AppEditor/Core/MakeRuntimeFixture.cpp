@@ -55,7 +55,6 @@ int main(int argc, char** argv)
                     setup.rendering.scenePath              = request.path;
                     setup.rendering.normalizationCenter    = loaded.scene->normalizationCenter;
                     setup.rendering.normalizationScale     = loaded.scene->normalizationScale;
-                    setup.rendering.gi.resolution          = 64;
                     setup.rendering.gi.shadowMapResolution = 256;
                     setup.rendering.cameraLight.enabled    = true;
                     setup.run.windowWidth                  = 640;

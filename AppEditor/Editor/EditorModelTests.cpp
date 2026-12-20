@@ -1178,6 +1178,7 @@ TEST(EditorModel, PreferencesRoundTripByPanelIdAndMigrateEarlierVersions)
     EXPECT_TRUE(std::equal(read.begin(), read.end(), written.begin(), written.end()));
 
     EXPECT_TRUE(loaded.showSceneControls);
+    EXPECT_TRUE(loaded.automaticCameraSpeed);
 
     preferences.showSceneControls = false;
 
@@ -1190,6 +1191,12 @@ TEST(EditorModel, PreferencesRoundTripByPanelIdAndMigrateEarlierVersions)
     EXPECT_FALSE(loaded.showSceneControls);
 
     EXPECT_FLOAT_EQ(loaded.cameraMoveSpeed, preferences.cameraMoveSpeed);
+    EXPECT_TRUE(loaded.automaticCameraSpeed);
+    preferences.automaticCameraSpeed = false;
+    preferences.cameraMoveSpeed      = kDefaultEditorCameraMoveSpeed;
+    ASSERT_TRUE(SaveEditorPreferences(directory, preferences));
+    ASSERT_TRUE(LoadEditorPreferences(directory, loaded));
+    EXPECT_FALSE(loaded.automaticCameraSpeed);
 
     {
         // Options from newer builds are skipped; known ones still apply.
@@ -1281,6 +1288,7 @@ TEST(EditorModel, CameraSpeedPreferencesRecoverInvalidValuesAndPreserveOtherOpti
         ASSERT_TRUE(LoadEditorPreferences(directory, preferences));
 
         EXPECT_FLOAT_EQ(preferences.cameraMoveSpeed, expected[index]) << values[index];
+        EXPECT_EQ(preferences.automaticCameraSpeed, expected[index] == kDefaultEditorCameraMoveSpeed) << values[index];
 
         EXPECT_FALSE(preferences.showSceneControls);
     }

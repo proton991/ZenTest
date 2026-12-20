@@ -154,34 +154,6 @@ TEST_P(RDGScheduledSubmissionTest, DeclinedHandoffRetainsPriorHistoryAndAllowsRe
     device->DestroyBuffer(buffer);
 }
 
-TEST_P(RDGScheduledSubmissionTest, ImmediateHandoffFailureCanRestoreConsumedVoxelRequest)
-{
-    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
-    volumes.Init();
-    RenderGraph& graph = *device->GetCurrentFrameRDG();
-    ASSERT_TRUE(graph.Begin());
-    EXPECT_TRUE(volumes.BeginVolumeUpdate(graph));
-    EXPECT_FALSE(volumes.BeginVolumeUpdate(graph));
-    ASSERT_TRUE(graph.End());
-    RDGSubmissionTestAccess::SetRecreateViewport(*device, &viewport);
-    const RenderFrameResult result = device->ExecuteRenderGraph(&viewport);
-    EXPECT_EQ(result, RenderFrameResult::eDeclined);
-    volumes.OnRenderGraphExecuted(result);
-    EXPECT_EQ(volumes.GetGeometryRevision(), 0u);
-    RDGSubmissionTestAccess::SetRecreateViewport(*device, nullptr);
-    ASSERT_TRUE(graph.Begin());
-    EXPECT_TRUE(volumes.BeginVolumeUpdate(graph));
-    ASSERT_TRUE(graph.End());
-    ASSERT_EQ(device->ExecuteRenderGraph(&viewport), RenderFrameResult::eSubmitted);
-    volumes.OnRenderGraphExecuted(RenderFrameResult::eSubmitted);
-    EXPECT_EQ(volumes.GetGeometryRevision(), 1u);
-    device->FlushRHIThread();
-    EXPECT_EQ(rhi->graphics.dispatchCount, 1u);
-    EXPECT_TRUE(rhi->graphics.textureClears.empty());
-    ASSERT_TRUE(graph.Begin());
-    EXPECT_FALSE(volumes.BeginVolumeUpdate(graph));
-    volumes.Destroy();
-}
 
 TEST_F(ThreadedScheduledGraphTest, FailedProducerDiscardsAlreadyRecordedSpeculativeFrame)
 {

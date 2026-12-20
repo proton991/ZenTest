@@ -97,7 +97,7 @@ TEST(RenderingSettings, ResourcesRequireApplyButScalarsDoNot)
 
     EXPECT_FALSE(state.NeedsResourceApply());
 
-    draft.gi.resolution = 64;
+    draft.gi.shadowMapResolution = 512;
 
     ASSERT_TRUE(state.Stage(draft));
 
@@ -111,7 +111,7 @@ TEST(RenderingSettings, ResourcesRequireApplyButScalarsDoNot)
 
     EXPECT_TRUE(state.IsPending());
 
-    EXPECT_EQ(state.GetApplied().gi.resolution, 256u);
+    EXPECT_EQ(state.GetApplied().gi.shadowMapResolution, 1024u);
 
     EXPECT_EQ(state.GetDraft().environment.texturePath, "candidate.hdr");
 
@@ -119,7 +119,7 @@ TEST(RenderingSettings, ResourcesRequireApplyButScalarsDoNot)
 
     EXPECT_FALSE(state.IsPending());
 
-    EXPECT_EQ(state.GetApplied().gi.resolution, 64u);
+    EXPECT_EQ(state.GetApplied().gi.shadowMapResolution, 512u);
 }
 
 TEST(RenderingSettings, NormalMapToggleIsALiveEdit)
@@ -151,27 +151,15 @@ TEST(RenderingSettings, PreviewPublishesEditsWhileResourceChangesWaitForApply)
 
     rc::RenderingSettings initial;
 
-    initial.gi.resolution = 64;
-
     state.Initialize(initial);
 
     rc::RenderingSettings draft     = state.GetDraft();
 
-    draft.gi.resolution             = 128;
-
     draft.gi.shadowMapResolution    = 512;
-
-    draft.gi.averagedReflectance    = true;
-
-    draft.gi.reflectanceBudgetBytes = 64ull * 1024 * 1024;
 
     draft.gi.cone.indirectIntensity = 3.0f;
 
     draft.environment.intensity     = 2.0f;
-
-    draft.debug.output              = rc::DebugOutput::eVoxelSlice;
-
-    draft.debug.slice               = 100;
 
     ASSERT_TRUE(state.Stage(draft));
 
@@ -185,15 +173,7 @@ TEST(RenderingSettings, PreviewPublishesEditsWhileResourceChangesWaitForApply)
 
     EXPECT_FALSE(rc::RequiresRenderingResourceApply(state.GetApplied(), preview));
 
-    EXPECT_EQ(preview.gi.resolution, 64u);
-
     EXPECT_EQ(preview.gi.shadowMapResolution, 1024u);
-
-    EXPECT_FALSE(preview.gi.averagedReflectance);
-
-    EXPECT_EQ(preview.gi.reflectanceBudgetBytes, 0u);
-
-    EXPECT_EQ(preview.debug.slice, 63u);
 
     EXPECT_FLOAT_EQ(preview.gi.cone.indirectIntensity, 3.0f);
 
@@ -207,7 +187,7 @@ TEST(RenderingSettings, PreviewPublishesEditsWhileResourceChangesWaitForApply)
 
     EXPECT_FLOAT_EQ(state.GetApplied().environment.intensity, 2.0f);
 
-    EXPECT_EQ(state.GetApplied().gi.resolution, 64u);
+    EXPECT_EQ(state.GetApplied().gi.shadowMapResolution, 1024u);
 
     EXPECT_TRUE(state.IsPending());
 
@@ -218,86 +198,10 @@ TEST(RenderingSettings, PreviewPublishesEditsWhileResourceChangesWaitForApply)
 
     EXPECT_FALSE(state.IsPending());
 
-    EXPECT_EQ(state.GetDraft().gi.resolution, 64u);
+    EXPECT_EQ(state.GetDraft().gi.shadowMapResolution, 1024u);
 
     EXPECT_FLOAT_EQ(state.GetDraft().environment.intensity, 2.0f);
-
-    // Without averaged reflectance the budget is not a resource, so it previews.
-    draft                           = state.GetDraft();
-
-    draft.gi.resolution             = 128;
-
-    draft.gi.reflectanceBudgetBytes = 32ull * 1024 * 1024;
-
-    ASSERT_TRUE(state.Stage(draft));
-
-    EXPECT_EQ(state.GetPreview().gi.reflectanceBudgetBytes, draft.gi.reflectanceBudgetBytes);
-
-    state.Commit();
-
-    EXPECT_EQ(state.GetApplied().gi.resolution, 128u);
 }
-
-TEST(RenderingSettings, SmallerVoxelGridClampsTheSelectedSliceBeforePreviewAndApply)
-{
-    EditorRenderingState state;
-
-    rc::RenderingSettings initial;
-
-    initial.gi.resolution = 128;
-
-    initial.debug.output  = rc::DebugOutput::eVoxelSlice;
-
-    initial.debug.slice   = 100;
-
-    state.Initialize(initial);
-
-    rc::RenderingSettings draft = state.GetDraft();
-
-    draft.gi.resolution         = 64;
-
-    ASSERT_TRUE(state.Stage(draft)) << state.GetError();
-
-    EXPECT_EQ(state.GetDraft().debug.slice, 63u);
-
-    EXPECT_TRUE(state.NeedsResourceApply());
-
-    state.CommitPreview();
-
-    EXPECT_EQ(state.GetApplied().gi.resolution, 128u);
-
-    EXPECT_EQ(state.GetApplied().debug.slice, 63u);
-
-    EXPECT_TRUE(state.NeedsResourceApply());
-
-    ASSERT_TRUE(state.Stage(state.GetDraft()));
-
-    state.Commit();
-
-    EXPECT_EQ(state.GetApplied().gi.resolution, 64u);
-
-    EXPECT_EQ(state.GetApplied().debug.slice, 63u);
-
-    EXPECT_FALSE(state.IsPending());
-
-    draft             = state.GetDraft();
-
-    draft.debug.slice = 64;
-
-    // Invalid slice input without a grid change still reports a validation error.
-    EXPECT_FALSE(state.Stage(draft));
-
-    state.Revert();
-
-    draft               = state.GetDraft();
-
-    draft.gi.resolution = 0;
-
-    EXPECT_FALSE(state.Stage(draft));
-
-    EXPECT_EQ(state.GetDraft().debug.slice, 63u);
-}
-
 TEST(RenderingSettings, LightReplacementRetainsIdentityAndMonotonicRevision)
 {
     rc::SceneLights lights;
@@ -383,13 +287,13 @@ TEST(RenderingSettings, SceneChangeResetsLightsButPreservesPendingGIAndEnvironme
 
     rc::RenderingSettings draft = state.GetDraft();
 
-    draft.gi.resolution         = 64;
+    draft.gi.shadowMapResolution = 512;
 
     ASSERT_TRUE(state.Stage(draft));
 
     state.CommitEnvironmentTexture("studio.hdr");
 
-    state.ChangeScene("second.gltf", Vec3(2), 0.5f, {}, true);
+    state.ChangeScene("second.gltf", Vec3(2), 0.5f, {}, {state.GetApplied().environment, {}, true});
 
     EXPECT_EQ(state.GetDraft().scenePath, "second.gltf");
 
@@ -419,7 +323,7 @@ TEST(RenderingSettings, ApplyStatusIgnoresLiveEditsAndReportsWaitingAndFailedCha
 
     EXPECT_EQ(state.GetApplyStatus(), EditorRenderingApplyStatus::Applied);
 
-    draft.gi.resolution = 64;
+    draft.gi.shadowMapResolution = 512;
 
     ASSERT_TRUE(state.Stage(draft));
 

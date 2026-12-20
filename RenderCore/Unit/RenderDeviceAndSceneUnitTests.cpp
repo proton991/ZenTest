@@ -603,56 +603,6 @@ TEST_F(RenderCoreTest, TextureClearsRequireGraphicsCapability)
     device->DestroyTexture(texture);
 }
 
-TEST_F(RenderCoreTest, VoxelOwnersResetBeforeFirstAndRequestedVoxelizations)
-{
-    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM, true);
-
-    volumes.Init();
-
-    EXPECT_TRUE(volumes.ProducesRadianceInputs());
-
-    EXPECT_EQ(volumes.GetVoxelTextures().pEmissive->GetFormat(), DataFormat::eR16G16B16A16SFloat);
-
-    CreateTestShaderProgram(device, "owner_writer");
-
-    RenderGraph graph(device->GetRDGContext(), "voxel_volume_lifecycle");
-
-    for (int frame = 0; frame < 3; ++frame)
-    {
-        if (frame == 2)
-        {
-            volumes.RequestVoxelization();
-        }
-
-        ASSERT_TRUE(graph.Begin());
-
-        EXPECT_EQ(volumes.BeginVolumeUpdate(graph), frame != 1);
-
-        EXPECT_FALSE(volumes.BeginVolumeUpdate(graph));
-
-        RDGComputePassDesc writer;
-
-        writer.SetShaderProgramName("owner_writer");
-
-        writer.BindStorageImage("image", volumes.GetVoxelTextures().pOwner->GetDefaultView());
-
-        graph.AddComputePass(std::move(writer)).RecordPassCommands([](RDGPassCmdEncoder& encoder) {
-            encoder.Dispatch(2, 1, 1);
-        });
-
-        ASSERT_TRUE(graph.End());
-
-        ASSERT_TRUE(device->ExecuteRenderGraph(graph));
-
-        volumes.OnRenderGraphExecuted(RenderFrameResult::eSubmitted);
-
-        EXPECT_EQ(volumes.GetGeometryRevision(), frame == 2 ? 2u : 1u);
-    }
-
-    EXPECT_TRUE(rhi->graphics.textureClears.empty());
-
-    volumes.Destroy();
-}
 
 TEST_F(RenderCoreTest, LightingCaptureRejectsInvalidTargetsAndRetriesWithoutCopyingStaleData)
 {
@@ -1244,52 +1194,6 @@ TEST_F(RenderCoreTest, GBufferFollowsTheSuppliedViewAndIsNotDeclaredWhileSuspend
 }
 
 
-TEST_F(RenderCoreTest, VoxelRadianceResourcesAreAllocatedOnlyOnDemand)
-{
-    const uint32_t before = rhi->textureCreations;
-
-    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
-
-    volumes.Init();
-
-    EXPECT_FALSE(volumes.ProducesRadianceInputs());
-
-    // Owner, albedo and the class-owner placeholder.
-    EXPECT_EQ(rhi->textureCreations, before + 3);
-
-    EXPECT_NE(volumes.GetVoxelTextures().pOwner, nullptr);
-
-    EXPECT_EQ(volumes.GetVoxelTextures().pNormal, nullptr);
-
-    EXPECT_EQ(volumes.GetVoxelTextures().pEmissive, nullptr);
-
-    VoxelGIRenderer gi(device, &volumes);
-
-    EXPECT_EQ(rhi->textureCreations, before + 3);
-
-    ASSERT_TRUE(gi.Init());
-
-    EXPECT_TRUE(volumes.ProducesRadianceInputs());
-
-    // Radiance, sky irradiance, normal, emission, class owners, unshadowed map and unused-lighting placeholders.
-    EXPECT_EQ(rhi->textureCreations, before + 10);
-
-    EXPECT_TRUE(gi.Init());
-
-    EXPECT_EQ(rhi->textureCreations, before + 10);
-
-    VoxelGISettings invalid = gi.GetSettings();
-
-    invalid.historyFrames   = 0;
-
-    EXPECT_FALSE(gi.SetSettings(invalid));
-
-    EXPECT_NE(gi.GetSettings().historyFrames, 0u);
-
-    gi.Destroy();
-
-    volumes.Destroy();
-}
 
 TEST(SurfaceGeometryTest, GenerateSmoothTangentsAveragesSharedCornersAndPreservesAuthored)
 {

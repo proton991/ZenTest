@@ -507,13 +507,8 @@ TEST_F(RenderCoreEnvironmentTest, ProductionSceneDestroyRetiresBuffersAndAliased
 
     AddLifetimeEnvironment(source);
 
-    // Ring-backed scene storage is covered by the FrameBufferRing tests; the facade
-    // hands only the index buffer to the scene.
     HeapVector<uint64_t> ids;
-
-    sceneInputs.indices = device->CreateStorageBuffer(64, nullptr, "scene_lifetime_buffer");
-
-    ids.push_back(sceneInputs.indices->GetStableId());
+    const uint32_t       indices[]{0, 1, 2};
 
     sceneInputs.textureOwner = &sceneTextures;
     sceneTextures.LoadSceneTextures(&source, sceneInputs.textures);
@@ -542,7 +537,11 @@ TEST_F(RenderCoreEnvironmentTest, ProductionSceneDestroyRetiresBuffersAndAliased
 
     data.pScene = &source;
 
+    data.pIndices   = indices;
+    data.numIndices = 3;
     RenderScene scene(device, data);
+    ASSERT_NE(scene.GetIndexBuffer(), nullptr);
+    ids.push_back(scene.GetIndexBuffer()->GetStableId());
 
     ASSERT_TRUE(device->PrepareForResourceReconfiguration());
 
@@ -575,15 +574,14 @@ TEST_F(RenderCoreTest, ProductionSceneDestroyAcceptsPartiallyInitializedAndEmpty
     sg::Scene source;
 
     // A failed initialization can leave the index buffer without its other scene buffers.
-    sceneInputs.indices = device->CreateStorageBuffer(64, nullptr, "partial_scene_indices");
-
-    const uint64_t id   = sceneInputs.indices->GetStableId();
-
+    const uint32_t indices[]{0, 1, 2};
     SceneData data{};
-
-    data.pScene = &source;
-
+    data.pScene     = &source;
+    data.pIndices   = indices;
+    data.numIndices = 3;
     RenderScene partial(device, data);
+    ASSERT_NE(partial.GetIndexBuffer(), nullptr);
+    const uint64_t id = partial.GetIndexBuffer()->GetStableId();
 
     partial.Destroy();
 
@@ -595,6 +593,8 @@ TEST_F(RenderCoreTest, ProductionSceneDestroyAcceptsPartiallyInitializedAndEmpty
 
     sceneInputs = {};
 
+    data.pIndices   = nullptr;
+    data.numIndices = 0;
     RenderScene empty(device, data);
 
     empty.Destroy();

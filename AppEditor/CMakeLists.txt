@@ -28,9 +28,15 @@ set_tests_properties(RuntimeLaunchTest PROPERTIES LABELS "unit" TIMEOUT 30)
 
 if(ZEN_BUILD_ASSET_TOOLS)
     add_executable(SceneAssemblyTest Core/SceneAssemblyTests.cpp)
+    target_include_directories(SceneAssemblyTest PRIVATE "${ZEN_ENGINE_SOURCE_DIR}/ZenCore/Source")
     target_link_libraries(SceneAssemblyTest PRIVATE ZenCore ZenAsset::Processor gtest_main)
     add_test(NAME SceneAssemblyTest COMMAND SceneAssemblyTest)
     set_tests_properties(SceneAssemblyTest PROPERTIES LABELS "unit;asset" TIMEOUT 120)
+    if(Python3_Interpreter_FOUND AND TARGET ZenAsset::Compiler)
+        add_test(NAME WorldBuildTest COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Core/WorldBuildTests.py" "$<TARGET_FILE:ZenAsset::Compiler>")
+        set_tests_properties(WorldBuildTest PROPERTIES LABELS "unit;asset" TIMEOUT 60)
+    endif()
 endif()
 
 add_executable(WindowPlatformTest Core/WindowPlatformTests.cpp)
@@ -150,7 +156,7 @@ if(TARGET ZenEditorModel)
 
     add_executable(EditorRenderingTest Editor/EditorRenderingTests.cpp)
     target_include_directories(EditorRenderingTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Editor")
-    target_link_libraries(EditorRenderingTest PRIVATE ZenVulkanTestSupport ZenEditorServices gtest_main)
+    target_link_libraries(EditorRenderingTest PRIVATE ZenVulkanTestSupport ZenEditorServices ZenAsset::Processor gtest_main)
     target_compile_definitions(EditorRenderingTest PRIVATE
         ZEN_EDITOR_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/Editor/Fixtures/"
         ZEN_EDITOR_SHARED_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/Editor/SharedFixtures/"

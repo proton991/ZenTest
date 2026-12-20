@@ -3374,13 +3374,13 @@ TEST_F(RenderCoreTest, ComputeWritesTransitionToIndirectDrawAndDispatchReads)
     device->DestroyBuffer(index);
 }
 
-static void AddVoxelDraw(const RDGGraphicsPassDesc& draw, RHIBuffer* arguments, RenderGraph& graph)
+static void AddIndirectDraw(const RDGGraphicsPassDesc& draw, RHIBuffer* arguments, RenderGraph& graph)
 {
     graph.AddGraphicsPass(draw).RecordPassCommands(
         [arguments](RDGPassCmdEncoder& encoder) { encoder.DrawIndexedIndirect(arguments, 0, 1, 20); });
 }
 
-static void CheckVoxelMetrics(const RDGMetrics& metrics)
+static void CheckDrawMetrics(const RDGMetrics& metrics)
 {
     const RDGMetricsSnapshot& sample = metrics.GetLastSnapshot();
 
@@ -3392,32 +3392,17 @@ static void CheckVoxelMetrics(const RDGMetrics& metrics)
 
     ASSERT_FALSE(sample.nodes.empty());
 
-    EXPECT_EQ(sample.nodes.back().name, "VoxelDraw2");
+    EXPECT_EQ(sample.nodes.back().name, "IndirectDraw");
 
     EXPECT_EQ(sample.nodes.back().writes, 0u);
 }
 
-TEST_F(RenderCoreTest, ReflectedVoxelDrawReadsKeepInitializationAndSkipSteadyBarriers)
+TEST_F(RenderCoreTest, IndirectDrawReadsKeepInitializationAndSkipSteadyBarriers)
 {
-    RHIShaderCreateInfo preDrawInfo;
-
-    preDrawInfo.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
-
-    preDrawInfo.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "VoxelGI/voxel_pre_draw.comp.spv";
-
-    RHIShaderCreateInfo drawInfo;
-
-    drawInfo.stageFlags.SetFlags(RHIShaderStageFlagBits::eVertex, RHIShaderStageFlagBits::eFragment);
-
-    drawInfo.spirvFileName[ToUnderlying(RHIShaderStage::eVertex)]   = "VoxelGI/voxel_vis.vert.spv";
-
-    drawInfo.spirvFileName[ToUnderlying(RHIShaderStage::eFragment)] = "VoxelGI/voxel_vis.frag.spv";
-
-    RegisterReflectedShader(*rhi, "reflected_pre_draw", std::move(preDrawInfo));
-    CreateTestShaderProgram(device, "reflected_pre_draw");
-
-    RegisterReflectedShader(*rhi, "reflected_draw", std::move(drawInfo));
-    CreateTestShaderProgram(device, "reflected_draw");
+    CreateTestShaderProgram(device, "pre_draw");
+    ShaderProgram* drawProgram = CreateTestShaderProgram(device, "draw");
+    TestShader*    drawShader  = static_cast<TestShader*>(drawProgram->GetShader());
+    drawShader->SetDescriptorStages("read_buffer", RHIShaderStageFlagBits::eFragment);
 
     RDGMetrics& metrics         = device->GetRDGMetrics();
 
@@ -3431,7 +3416,6 @@ TEST_F(RenderCoreTest, ReflectedVoxelDrawReadsKeepInitializationAndSkipSteadyBar
 
     metrics.SetSink({});
 
-    TestBuffer* positions = Buffer();
 
     TestBuffer* colors    = Buffer();
 
@@ -3439,7 +3423,6 @@ TEST_F(RenderCoreTest, ReflectedVoxelDrawReadsKeepInitializationAndSkipSteadyBar
 
     TestBuffer* indices   = Buffer();
 
-    RHITexture* albedo    = Texture();
 
     const std::array<uint8_t, 64> zeros{};
 
@@ -3449,47 +3432,43 @@ TEST_F(RenderCoreTest, ReflectedVoxelDrawReadsKeepInitializationAndSkipSteadyBar
 
     RDGComputePassDesc preDraw{};
 
-    preDraw.SetShaderProgramName("reflected_pre_draw");
+    preDraw.SetShaderProgramName("pre_draw");
 
-    preDraw.SetPassTag("VoxelPreDrawComp");
+    preDraw.SetPassTag("PrepareIndirectDraw");
 
-    preDraw.BindStorageImage("voxelTexture", albedo->GetDefaultView());
 
-    preDraw.BindStorageBuffer("InstancePositionBuffer", positions);
 
-    preDraw.BindStorageBuffer("InstanceColorBuffer", colors);
+    preDraw.BindStorageBuffer("write_buffer", colors);
 
-    preDraw.BindStorageBuffer("IndirectBuffer", arguments);
+    preDraw.BindStorageBuffer("buffer", arguments);
 
     RDGGraphicsPassDesc draw{};
 
-    draw.SetShaderProgramName("reflected_draw");
+    draw.SetShaderProgramName("draw");
 
-    draw.SetPassTag("VoxelDraw2");
+    draw.SetPassTag("IndirectDraw");
 
-    draw.BindStorageBuffer("InstanceBuffer", positions);
 
-    draw.BindStorageBuffer("InstanceColorBuffer", colors);
+    draw.BindStorageBuffer("read_buffer", colors);
 
     draw.BindIndexBuffer(indices);
 
     draw.UseIndirectBuffer(arguments);
 
-    RenderGraph voxelization(device->GetRDGContext(), "reflected_voxelization");
+    RenderGraph preparation(device->GetRDGContext(), "reflected_preparation");
 
-    voxelization.Begin();
+    preparation.Begin();
 
-    voxelization.AddTransferPass("reset").ClearTexture(albedo, Color(0.0f));
 
-    voxelization.AddComputePass(preDraw).RecordPassCommands([](RDGPassCmdEncoder& encoder) { encoder.Dispatch(1, 1, 1); });
+    preparation.AddComputePass(preDraw).RecordPassCommands([](RDGPassCmdEncoder& encoder) { encoder.Dispatch(1, 1, 1); });
 
-    AddVoxelDraw(draw, arguments, voxelization);
+    AddIndirectDraw(draw, arguments, preparation);
 
-    voxelization.End();
+    preparation.End();
 
-    device->ExecuteRenderGraph(voxelization);
+    device->ExecuteRenderGraph(preparation);
 
-    CheckVoxelMetrics(metrics);
+    CheckDrawMetrics(metrics);
 
     bool colorVisibility = false;
 
@@ -3520,7 +3499,7 @@ TEST_F(RenderCoreTest, ReflectedVoxelDrawReadsKeepInitializationAndSkipSteadyBar
 
     steady.Begin();
 
-    AddVoxelDraw(draw, arguments, steady);
+    AddIndirectDraw(draw, arguments, steady);
 
     steady.End();
 
@@ -3532,14 +3511,14 @@ TEST_F(RenderCoreTest, ReflectedVoxelDrawReadsKeepInitializationAndSkipSteadyBar
 
         EXPECT_TRUE(rhi->graphics.bufferTransitions.empty());
 
-        CheckVoxelMetrics(metrics);
+        CheckDrawMetrics(metrics);
     }
 
     rhi->graphics.barrierBatches.clear();
 
-    device->ExecuteRenderGraph(voxelization);
+    device->ExecuteRenderGraph(preparation);
 
-    CheckVoxelMetrics(metrics);
+    CheckDrawMetrics(metrics);
 
     bool orderedOverwrite = false;
 
@@ -3564,12 +3543,10 @@ TEST_F(RenderCoreTest, ReflectedVoxelDrawReadsKeepInitializationAndSkipSteadyBar
 
     EXPECT_EQ(rhi->graphics.indirectDraws.size(), 5u);
 
-    for (TestBuffer* buffer : {positions, colors, arguments, indices})
+    for (TestBuffer* buffer : {colors, arguments, indices})
     {
         device->DestroyBuffer(buffer);
     }
-
-    device->DestroyTexture(albedo);
 }
 
 TEST_F(RenderCoreTest, RendererTextureBindingsUseViewsAndCanBeRebuilt)
@@ -3707,82 +3684,8 @@ TEST(RenderCoreSceneInputTest, StoragePayloadValidationIncludesAllocationPadding
     EXPECT_EQ(ValidateGIStorageBuffer(4, 16, gpu, bytes), GIResourceStatus::eDescriptorRange);
 }
 
-TEST(RenderCoreSceneInputTest, RadianceCacheShrinksToZeroBeforeMemoryPressure)
-{
-    RHIGPUInfo gpu;
-    gpu.maxStorageBufferRange  = UINT32_MAX;
-    gpu.storageBufferAlignment = 256;
-    RHIGPUMemoryStats memory;
-    const Vec3        extent(10);
-    const uint32_t    strides[] = {8, 16, 16};
-    EXPECT_EQ(PlanGIRadianceCache(memory, gpu, extent, 0, strides), 0u);
-    memory.budgetAvailable  = true;
-    memory.heapCount        = 1;
-    memory.heaps[0]         = {uint64_t(8) << 30, uint64_t(4) << 30, uint64_t(8) << 30, true};
-    const uint32_t capacity = PlanGIRadianceCache(memory, gpu, extent, 0, strides);
-    EXPECT_GT(capacity, 0u);
-    EXPECT_EQ(capacity & (capacity - 1u), 0u);
-    memory.heaps[0].usageBytes = memory.heaps[0].budgetBytes;
-    EXPECT_EQ(PlanGIRadianceCache(memory, gpu, extent, uint64_t(capacity) * 40, strides), 0u);
-    memory.heaps[0].usageBytes = memory.heaps[0].budgetBytes - memory.heaps[0].budgetBytes / 10 - 4 * 768;
-    EXPECT_EQ(PlanGIRadianceCache(memory, gpu, extent, 0, strides), 16u);
-    memory.heaps[0].usageBytes += 1;
-    EXPECT_EQ(PlanGIRadianceCache(memory, gpu, extent, 0, strides), 0u);
-}
 
-TEST(RenderCoreSceneInputTest, LiveRadianceCacheKeepsItsSizeUntilMemoryPressure)
-{
-    // A later plan grants less once the frame's other resources exist; the live cache still fits and must not be cleared.
-    EXPECT_EQ(ChooseGIRadianceCacheCapacity(2097152u, 524288u, false, false), 2097152u);
-    EXPECT_EQ(ChooseGIRadianceCacheCapacity(2097152u, 524288u, false, true), 524288u);
-    // Less free headroom than the cache's own size gives up the live size before pressure arrives.
-    EXPECT_EQ(ChooseGIRadianceCacheCapacity(2097152u, 262144u, false, false), 262144u);
-    EXPECT_EQ(ChooseGIRadianceCacheCapacity(0u, 524288u, false, false), 524288u);
-}
 
-TEST(RenderCoreSceneInputTest, WorldRadianceCacheBudgetIncludesPathsFacesAndAlignedRecords)
-{
-    RHIGPUInfo gpu;
-    gpu.maxStorageBufferRange  = UINT32_MAX;
-    gpu.storageBufferAlignment = 256;
-    RHIGPUMemoryStats memory;
-    memory.budgetAvailable          = true;
-    memory.heapCount                = 1;
-    memory.heaps[0]                 = {uint64_t(8) << 30, 0, uint64_t(8) << 30, true};
-
-    constexpr uint32_t strides[]    = {8, 96, 96, 12};
-    constexpr uint64_t fixedBytes   = WorldCacheLightingBytes + 129600u * 64u;
-    const uint64_t     alignedFixed = (fixedBytes + 255u) / 256u * 256u;
-    const uint64_t     reserve      = memory.heaps[0].budgetBytes - memory.heaps[0].budgetBytes / 10;
-    // At 16 cells, the key and state buffers need 256 bytes each and the
-    // accumulated and resolved directional buffers need 1536 bytes each.
-    memory.heaps[0].usageBytes = reserve - 4 * (alignedFixed + 3584u);
-    EXPECT_EQ(PlanGIRadianceCache(memory, gpu, Vec3(10), 0, strides, fixedBytes), 16u);
-    ++memory.heaps[0].usageBytes;
-    EXPECT_EQ(PlanGIRadianceCache(memory, gpu, Vec3(10), 0, strides, fixedBytes), 8u);
-    memory.heaps[0].usageBytes = reserve - 4 * fixedBytes;
-    EXPECT_EQ(PlanGIRadianceCache(memory, gpu, Vec3(10), 0, strides, fixedBytes), 0u);
-    EXPECT_EQ(PlanGIRadianceCache(memory, gpu, Vec3(10), 0, {}, 0), 0u);
-
-    memory.heaps[0].usageBytes = 0;
-    const Vec3 extent(1.0f, .55f, .65f);
-    EXPECT_EQ(PlanGIRadianceCache(memory, gpu, extent, 0, strides, fixedBytes, 600, 6), 1u << 22);
-    EXPECT_EQ(PlanGIRadianceCache(memory, gpu, extent, 0, strides, fixedBytes, 600, 8), 1u << 23);
-
-    // At the keep boundary the live world cache and the new directional atlas share one allowance.
-    // Charging the atlas against headroom crosses the next lower power of two.
-    constexpr uint32_t faceStrides[]  = {8u, 192u, 192u, 12u};
-    constexpr uint64_t liveWorldBytes = 847251856ull;
-    constexpr uint64_t probeBytes     = 40ull << 20;
-    constexpr uint32_t liveCells      = 1u << 21;
-    memory.heaps[0].usageBytes        = reserve - (4ull << 20);
-    const uint32_t uncredited = PlanGIRadianceCache(memory, gpu, extent, liveWorldBytes, faceStrides, fixedBytes, 600, 6);
-    const uint32_t shared =
-        PlanGIRadianceCache(memory, gpu, extent, liveWorldBytes + probeBytes, faceStrides, fixedBytes, 600, 6);
-    EXPECT_EQ(uncredited, liveCells / 8u);
-    EXPECT_EQ(shared, liveCells / 4u);
-    EXPECT_EQ(ChooseGIRadianceCacheCapacity(liveCells, shared, false, memory.IsUnderPressure()), liveCells);
-}
 
 TEST(RenderCoreSceneInputTest, BindlessCapacityErrorPrecedesBufferErrors)
 {

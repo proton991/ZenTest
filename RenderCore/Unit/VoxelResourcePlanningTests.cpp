@@ -205,63 +205,7 @@ TEST(FieldThroughputPacing, UnsubmittedGenerationRunsOneCycle)
     EXPECT_FALSE(pacing.probed);
 }
 
-TEST(VoxelReflectancePlanning, ChecksCountRangeBudgetAndRetirementBeforeAllocation)
-{
-    RHIGPUInfo gpu;
 
-    gpu.maxStorageBufferRange   = std::numeric_limits<uint32_t>::max();
-
-    uint64_t peak               = 0;
-
-    constexpr uint64_t maxCount = std::numeric_limits<uint32_t>::max() / ZEN_VOXEL_REFLECTANCE_SCALE;
-
-    constexpr uint64_t required = 64ull * 64 * 64 * 20;
-
-    EXPECT_EQ(ValidateVoxelReflectanceResources(64, maxCount, required, 0, gpu, peak), GIResourceStatus::eSuccess);
-
-    EXPECT_EQ(peak, required);
-
-    EXPECT_EQ(ValidateVoxelReflectanceResources(64, maxCount + 1, required, 0, gpu, peak), GIResourceStatus::eOverflow);
-
-    EXPECT_EQ(ValidateVoxelReflectanceResources(64, 0, required - 1, 0, gpu, peak), GIResourceStatus::eBudget);
-
-    EXPECT_EQ(ValidateVoxelReflectanceResources(64, 0, required + 37, 37, gpu, peak), GIResourceStatus::eSuccess);
-
-    EXPECT_EQ(peak, required + 37);
-
-    EXPECT_EQ(ValidateVoxelReflectanceResources(64, 0, required + 36, 37, gpu, peak), GIResourceStatus::eBudget);
-
-    EXPECT_EQ(ValidateVoxelReflectanceResources(64, 0, required, UINT64_MAX, gpu, peak), GIResourceStatus::eOverflow);
-
-    EXPECT_EQ(ValidateVoxelReflectanceResources(64, 0, 0, 0, gpu, peak), GIResourceStatus::eInvalidInput);
-
-    EXPECT_EQ(ValidateVoxelReflectanceResources(UINT32_MAX, 0, UINT64_MAX, 0, gpu, peak), GIResourceStatus::eInvalidInput);
-
-    gpu.maxStorageBufferRange = 64u * 64 * 64 * 16;
-
-    EXPECT_EQ(ValidateVoxelReflectanceResources(64, 0, required, 0, gpu, peak), GIResourceStatus::eSuccess);
-
-    --gpu.maxStorageBufferRange;
-
-    EXPECT_EQ(ValidateVoxelReflectanceResources(64, 0, required, 0, gpu, peak), GIResourceStatus::eDescriptorRange);
-
-    gpu.maxStorageBufferRange = 128u * 1024 * 1024;
-
-    EXPECT_EQ(ValidateVoxelReflectanceResources(256, 0, UINT64_MAX, 0, gpu, peak), GIResourceStatus::eDescriptorRange);
-}
-
-TEST(VoxelReflectancePlanning, ReportsMinimumAtEverySupportedResolution)
-{
-    EXPECT_EQ(GetVoxelReflectanceRequiredBytes(64), 5ull * 1024 * 1024);
-
-    EXPECT_EQ(GetVoxelReflectanceRequiredBytes(128), 40ull * 1024 * 1024);
-
-    EXPECT_EQ(GetVoxelReflectanceRequiredBytes(256), 320ull * 1024 * 1024);
-
-    EXPECT_EQ(GetVoxelReflectanceRequiredBytes(0), 0u);
-
-    EXPECT_EQ(GetVoxelReflectanceRequiredBytes(UINT32_MAX), 0u);
-}
 
 TEST(ComputeDispatchPlanning, CoversTailsMultidimensionalTilesAndChunksExactlyOnce)
 {

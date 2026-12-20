@@ -1,52 +1,5 @@
 namespace
 {
-class VoxelAsyncResetTest : public RenderCoreTest, public testing::WithParamInterface<std::tuple<RHIExecutionMode, bool>>
-{
-protected:
-    void SetUp() override
-    {
-        const RHIQueueCopyCapabilities compute{false, std::get<1>(GetParam()), true, {1, 1, 1}};
-        InitializeDevice(nullptr, 2, std::get<0>(GetParam()), AsyncComputeMode::eAuto, DistinctComputeQueues(), compute);
-        CaptureVersionGraph(device);
-        RDGMetricsOptions options    = device->GetRDGMetrics().GetOptions();
-        options.includeTransferNodes = true;
-        device->GetRDGMetrics().Configure(options);
-    }
-};
-
-TEST_P(VoxelAsyncResetTest, OwnerResetRespectsComputeQueueSupport)
-{
-    TestVoxelVolumes volumes(*rhi, device, DataFormat::eR8G8B8A8UNORM);
-    volumes.Init();
-    for (RDGQueuePreference preference : {RDGQueuePreference::eDefault, RDGQueuePreference::ePreferAsyncCompute})
-    {
-        RenderGraph graph(device->GetRDGContext(), "voxel_reset_preference");
-        ASSERT_TRUE(graph.Begin());
-        volumes.RequestVoxelization();
-        EXPECT_TRUE(volumes.BeginVolumeUpdate(graph, preference));
-        EXPECT_FALSE(volumes.BeginVolumeUpdate(graph, preference));
-        ASSERT_TRUE(graph.End());
-        ASSERT_TRUE(device->ExecuteRenderGraph(graph));
-        volumes.OnRenderGraphExecuted(RenderFrameResult::eSubmitted);
-        const bool                compute = preference == RDGQueuePreference::ePreferAsyncCompute && std::get<1>(GetParam());
-        const RDGMetricsSnapshot& capture = device->GetRDGMetrics().GetLastSnapshot();
-        ASSERT_EQ(capture.nodes.size(), 1u);
-        EXPECT_EQ(capture.nodes[0].name, NameID("ResetVoxelOwners"));
-        EXPECT_EQ(capture.nodes[0].queuePreference, preference);
-        EXPECT_EQ(capture.nodes[0].plannedQueue,
-                  compute ? RHICommandContextType::eAsyncCompute : RHICommandContextType::eGraphics);
-        EXPECT_EQ(RDGSubmissionTestAccess::LoggedAsyncCompute(*device), compute);
-    }
-    EXPECT_TRUE(rhi->compute.textureClears.empty());
-    EXPECT_TRUE(rhi->graphics.textureClears.empty());
-    volumes.Destroy();
-}
-
-INSTANTIATE_TEST_SUITE_P(InlineThreadedAndComputeSupport,
-                         VoxelAsyncResetTest,
-                         testing::Combine(testing::Values(RHIExecutionMode::eInline, RHIExecutionMode::eThreaded),
-                                          testing::Bool()));
-
 TEST_P(RDGScheduledSubmissionTest, CapturesAcceptedComputeAndExactCrossFrameDependencies)
 {
     TestBuffer*        buffer = Buffer();

@@ -65,25 +65,9 @@ std::string CaptureLiveScenePasses(RenderDevice&     device,
         {
             EXPECT_EQ(node.instanceLabel.ToString(), "GBuffer");
         }
-        else if (node.name == "HybridTrace")
+        else if (node.name == "PerPixelDiffuseShade")
         {
-            EXPECT_EQ(node.instanceLabel.ToString(), "PixelGather");
-        }
-        else if (node.name == "ScreenProbeGather")
-        {
-            EXPECT_EQ(node.instanceLabel.ToString(), "ScreenProbeGather");
-        }
-        else if (node.name == "ScreenProbePlacement")
-        {
-            EXPECT_EQ(node.instanceLabel.ToString(), "ScreenProbe");
-        }
-        else if (node.name == "GlossyTraceHits")
-        {
-            EXPECT_EQ(node.instanceLabel.ToString(), "GlossyReflections");
-        }
-        else if (node.name == "WorldCacheResolve")
-        {
-            EXPECT_EQ(node.instanceLabel.ToString(), "WorldRadianceCache");
+            EXPECT_EQ(node.instanceLabel.ToString(), "PerPixelGI");
         }
         else if (node.name == "ForwardToneMap")
         {
@@ -93,20 +77,6 @@ std::string CaptureLiveScenePasses(RenderDevice&     device,
         queues += node.name.ToString() + "@" + RHIQueueName(node.plannedQueue) + " ";
     }
     return passes;
-}
-
-bool CheckLiveSceneFrame(RenderDevice& device, RendererServer& server, const RenderView& view, const std::string& expected)
-{
-    bool              submitted = false;
-    std::string       queues;
-    const std::string passes = CaptureLiveScenePasses(device, server, view, submitted, queues);
-    if (submitted)
-    {
-        EXPECT_EQ(passes, expected) << queues;
-        device.WaitForPreviousFrames();
-        device.NextFrame();
-    }
-    return submitted;
 }
 
 // Co-located lamps have the same geometric and material response. Red is the
@@ -164,8 +134,6 @@ TEST_P(RayQueryIntegrationTest, SampledLocalLightsPreserveDirectEnergy)
             }
         } restore{server, server.GetVoxelGISettings()};
         VoxelGIRuntimeSettings settings = restore.previous;
-        settings.resolution             = 64;
-        SetGIMethod(settings.cone, GIMethod::ScreenProbes);
         SetGITracing(settings.cone, GITracing::RayTracingPipeline);
         SetGIShadows(settings.cone, GIShadows::RayTracedReuse);
         settings.cone.indirectDiffuse = false;
@@ -212,7 +180,7 @@ TEST_P(RayQueryIntegrationTest, SampledLocalLightsPreserveDirectEnergy)
 TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
 {
     device->GetShaderProgramManager().StoreProgram(
-        ZEN_NEW() ComputeFileSP(device, "DiffuseConnectionCheckSP", "VoxelGI/Calibration/diffuse_connection_check.comp.spv"));
+        ZEN_NEW() ComputeFileSP(device, "DiffuseConnectionCheckSP", "GI/Calibration/diffuse_connection_check.comp.spv"));
     constexpr uint32_t               samples = 16384u;
     constexpr uint32_t               bytes   = 2u * samples * sizeof(Vec4);
     RHIFlags<RHIBufferUsageFlagBits> storage;
@@ -242,10 +210,6 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
     {
         const Vec4& result  = results[index];
         reflected          += glm::dvec2(results[samples + index]);
-        ASSERT_NE(result.w, -5.f) << "Young diffuse support crossed a parallel plane or expanded a mature signal";
-        ASSERT_NE(result.w, -4.f) << "Single-trial reconstruction lost energy or mature contrast was blurred";
-        ASSERT_NE(result.w, -3.f) << "Mixed receiver reprojection lost support or reused incompatible coverage";
-        ASSERT_NE(result.w, -2.f) << "Projected depth failed to distinguish a sloped plane from a nearer parallel layer";
         ASSERT_GE(result.w, 0.0f) << "Invalid cosine PDF, blocked light leak or emission weighted by albedo";
         mean += glm::dvec4(result);
     }
@@ -263,31 +227,6 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
     EXPECT_NEAR(mean.z, 1.0, .02);
 }
 
-void CheckGICapture(RHIBuffer* readback, bool temporal, bool taa)
-{
-    const HeapVector<Vec4> records = ReadStaticBuffer<Vec4>(readback);
-    ASSERT_GE(records.size(), size_t(ZEN_GI_CAPTURE_COMPONENTS));
-    // A small off-center, non-workgroup-aligned crop entirely inside the glossy backdrop.
-    // Its first and last pixels are both on the glossy lattice.
-    for (size_t index : {size_t(0), records.size() - ZEN_GI_CAPTURE_COMPONENTS})
-    {
-        const Vec4*    p  = records.data() + index;
-        const uint32_t id = std::bit_cast<uint32_t>(p[13].w);
-        EXPECT_NE(id, 0u);
-        EXPECT_NEAR(p[13].z, -4.5f, .001f);
-        EXPECT_EQ(p[15], Vec4(float(id)));
-        EXPECT_GT(p[0].x, 0.f);
-        EXPECT_NEAR(p[0].x, p[1].x + p[3].x + p[4].x + p[5].x + p[6].x, 1e-5f);
-        EXPECT_GT(p[21].w, 0.f);
-        EXPECT_EQ(p[18].z > 0.f, temporal);
-        EXPECT_EQ(p[27].w > 0.f, taa);
-    }
-}
-
-// The target frame flow of each GI tier (RenderPipelineHardeningPlan.md, "Final frame flow"): ReLAX
-// denoising at half GI resolution; HW RT with RT pipelines and ReSTIR; Compute with the settled field.
-// Steady-state live passes are pinned in recording order, so a new, removed or reordered pass changes
-// this list and that table deliberately.
 TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
 {
     if (SupportsHybridRayTracingPipeline(device->GetGPUInfo()) && device->GetGPUInfo().rayQuery.IsUsable())
@@ -298,8 +237,6 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
         ASSERT_TRUE(fixture.Init(1, false, 2, true));
         ASSERT_TRUE(fixture.scene->SetVoxelBounds(sg::AABB(Vec3(-2, -2, -5), Vec3(2, 2, 0))));
         ASSERT_TRUE(fixture.scene->SetEnvironmentLighting(.5f, 0, true, false));
-        // Exercise glossy tracing and filtering on real receivers in both native backends;
-        // an all-rough fixture only dispatches threads that skip that work.
         sg::MaterialData glossy = fixture.scene->GetMaterialsData()[1];
         glossy.roughnessFactor  = .18f;
         ASSERT_TRUE(fixture.scene->UpdateMaterial(1, glossy));
@@ -331,654 +268,186 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
         metrics.includeTransferNodes = true;
         device->GetRDGMetrics().Configure(metrics);
 
-        // Steady state of a static scene: shadow maps, the field, voxelization and the radiance cache are
-        // current, so only per-frame work is live. HW: ray-traced GI, environment guide, ReSTIR, ReLAX and
-        // receiver visibility before deferred lighting. Compute: field trace and ReLAX; map shadows are cached.
-        const std::string hardwarePasses =
-            "GBufferFrustumCull, OffScreen, HybridDownsample, "
-            "HybridGuidePrepare, HybridTrace, HybridGuideFinish, ReSTIRTemporal, ReSTIRSpatialDiffuse0, "
-            "ReSTIRSpatialReflection0, ReSTIRSpatialDiffuse1, ReSTIRSpatialReflection1, GIDenoisePreblur, "
-            "GIDenoiseTemporal, GIDenoiseHistoryFix, "
-            "GIDenoiseAtrous0, GIDenoiseAtrous1, GIDenoiseAtrous2, HybridReconstruct, "
-            "GIDenoiseStabilize, ReceiverVisibilityCoarse, ReceiverVisibility, ForwardBackground, SceneLighting, "
-            "ForwardOpaqueDisplay, ForwardHiZ, ForwardCull, ForwardPrefix, ForwardCullScan, ForwardEmit, "
-            "ForwardTranslucent, ForwardToneMap";
-        const std::string computePasses = "GBufferFrustumCull, OffScreen, HybridDownsample, HybridTrace, "
-                                          "GIDenoisePreblur, GIDenoiseTemporal, GIDenoiseHistoryFix, GIDenoiseAtrous0, "
-                                          "GIDenoiseAtrous1, GIDenoiseAtrous2, HybridReconstruct, GIDenoiseStabilize, "
-                                          "ForwardBackground, SceneLighting, ForwardOpaqueDisplay, ForwardHiZ, ForwardCull, "
-                                          "ForwardPrefix, ForwardCullScan, ForwardEmit, ForwardTranslucent, ForwardToneMap";
-
-        const std::string nativeGIPasses =
-            "WorldCacheResolve, ScreenProbePlacement, ScreenProbeAdaptive, ScreenProbeProposal, "
-            "ScreenProbeTrace, ScreenProbeIntegrate, ScreenProbeSpatialHorizontal, ScreenProbeSpatialVertical, ScreenProbeSpread, "
-            "ScreenProbePrefilter, "
-            "ScreenProbeSpecularSpatial, GlossyTrace, GlossyTemporal, GlossySpatial, "
-            "ScreenProbeGather, ScreenProbeGatherSpecular, "
-            "DiffuseGIFilter, GlossyUncovered, ";
-        // Hardware seeds each tile in the first trace. Field shading still needs a separate setup.
-        std::string fill = "WorldCacheLighting, WorldCacheStart, ";
-        for (uint32_t bounce = 0; bounce < 4; ++bounce)
+        server.SetRenderOption(RenderOption::eVoxelGI);
+        // The GPU fixture shares the renderer with the next test, including on fatal assertions.
+        struct RestoreGISettings
         {
-            fill += "WorldCacheShade, ";
+            RendererServer&        server;
+            VoxelGIRuntimeSettings previous;
+            ~RestoreGISettings()
+            {
+                EXPECT_TRUE(server.ApplyVoxelGISettings(previous));
+            }
+        } restore{server, server.GetVoxelGISettings()};
+        VoxelGIRuntimeSettings settings = restore.previous;
+
+        settings.optimal                = false;
+        SetGITracing(settings.cone, GITracing::RayTracingPipeline);
+        SetGIShadows(settings.cone, GIShadows::RayTracedReuse);
+        SetGIDenoiser(settings.cone, GIDenoiser::Off);
+        settings.cone.restirGI        = false;
+        settings.cone.perPixelSamples = 1.f;
+        ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
+        bool                      submitted = false;
+        std::string               queues;
+        DeferredLightingRenderer& lighting = *server.RequestDeferredLightingRenderer();
+        GICapture                 crop{{43, 45, 11, 5}};
+        const uint64_t            bytes     = GICapture::Bytes(crop.region, view, device->GetGPUInfo());
+        const bool                supported = bytes != 0 && SupportsReceiverCoverage(device->GetGPUInfo(), side, side);
+        if (supported)
+        {
+            RHIFlags<RHIBufferUsageFlagBits> usage;
+            usage.SetFlags(RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer,
+                           RHIBufferUsageFlagBits::eTransferDstBuffer);
+            crop.output = Buffer(uint32_t(bytes), usage, nullptr, RHIBufferAllocateType::eGPU);
+            crop.readback =
+                Buffer(uint32_t(bytes), RHIFlags<RHIBufferUsageFlagBits>(RHIBufferUsageFlagBits::eTransferDstBuffer), nullptr,
+                       RHIBufferAllocateType::eCPURead);
+            ASSERT_NE(crop.output, nullptr);
+            ASSERT_NE(crop.readback, nullptr);
         }
-        std::string nativePasses = "GBufferFrustumCull, OffScreen, " + fill + nativeGIPasses
-                                 + hardwarePasses.substr(hardwarePasses.find("ReceiverVisibilityCoarse"));
-        // The hardware probe trace fuses hit sampling into ScreenProbeProposal, then traces and shades its
-        // recorded samples before temporal integration accumulates them. Hardware glossy reflections
-        // likewise separate record-only tracing from opaque shading and indirect rare-bounce continuation.
-        nativePasses.replace(nativePasses.find("ScreenProbeTrace, "), std::string_view("ScreenProbeTrace, ").size(),
-                             "ScreenProbeTraceHits, ScreenProbeShadeHits, ScreenProbeShadeMiss, ");
-        nativePasses.replace(nativePasses.find("GlossyTrace, "), std::string_view("GlossyTrace, ").size(),
-                             "GlossyTraceHits, GlossyShadeHits, GlossyBounce, ");
-        // Hardware probes leave the environment's source tiles to per-pixel shadow rays; DiffuseGIFilter
-        // writes both the residual sky history and the composed lit sky output.
-        const std::string nativeWithoutSky = nativePasses;
-        nativePasses.insert(nativePasses.find("ScreenProbePrefilter"), "ScreenProbeSourceCenters, ScreenProbeSources, ");
-        const std::string nativeComputePasses = "GBufferFrustumCull, OffScreen, " + fill + nativeGIPasses
-                                              + computePasses.substr(computePasses.find("ForwardBackground"));
-        const bool        budgetAvailable     = device->GetGPUMemoryStats().budgetAvailable;
-        for (uint32_t tier = 0; tier < 14; ++tier)
+
+        ASSERT_EQ(server.DispatchRenderWorkloads(view), RenderFrameResult::eSubmitted);
+        device->WaitForPreviousFrames();
+        device->NextFrame();
+        const HybridGIRenderer* hybrid = lighting.GetHybridGI();
+        ASSERT_NE(hybrid, nullptr);
+        const uint32_t sampleFrame = 1024u * settings.cone.samplingPhase;
+        const uint64_t environment = fixture.scene->GetEnvironmentRevision();
+        for (uint32_t step = 0; step < 4; ++step)
         {
-            // A movable light is an ordinary light for GI; screen probes do not run a separate world-cache prior pass.
-            const bool gather       = tier == 13;
-            const bool movableLight = tier == 12;
-            if (movableLight)
-            {
-                light.movable = true;
-                ASSERT_TRUE(fixture.scene->GetLights().Update(lightId, light));
-            }
-            const bool noSky = tier == 8;
-            // Exercise both direct resolves with and without temporal accumulation.
-            const bool temporalOnly    = tier == 10;
-            const bool unfilteredField = tier == 11;
-            const bool temporal        = tier != 9 && !unfilteredField;
-            const bool spatial         = temporal && !temporalOnly;
-            const bool hardware        = tier < 3 || (tier >= 7 && !unfilteredField);
-            const bool native          = tier == 1 || tier == 2 || tier == 4 || tier == 5 || (tier >= 8 && !gather);
-            const bool pixelWorldCache = tier == 6 || tier == 7 || gather;
-            const bool diffuseOnly     = tier == 1 || tier == 5;
-            SCOPED_TRACE(tier);
-            SCOPED_TRACE(hardware ? "HW RT tier" : "Compute tier");
-            VoxelGIRuntimeSettings settings = server.GetVoxelGISettings();
-            settings.resolution             = 64;
-            settings.cone.rayProvider = hardware ? VoxelGISettings::RayProvider::Hardware : VoxelGISettings::RayProvider::Voxel;
-            settings.cone.rayTracingPipeline     = hardware;
-            settings.cone.worldRadianceCache     = native || pixelWorldCache;
-            settings.cone.screenProbeGI          = native;
-            settings.cone.worldCacheSeed         = movableLight;
-            settings.cone.specularOcclusion      = !diffuseOnly;
-            settings.cone.environmentLighting    = !noSky;
-            settings.cone.restirGI               = hardware;
-            settings.cone.pixelResolutionDivisor = 2;
-            // Ray-traced shadows with reuse, as the optimal configuration: a coarse grid, then refinement.
-            SetGIShadows(settings.cone, GIShadows::RayTracedReuse);
-            if (gather)
-            {
-                SetGIMethod(settings.cone, GIMethod::PixelGather);
-            }
-            settings.cone.temporal        = temporal;
-            settings.cone.filter          = spatial;
-            settings.cone.worldCacheReuse = true;
-            settings.cone.skyGuideHistory = true;
-            settings.cone.SetHistoryDefaults();
-            server.RequestDeferredLightingRenderer()->SetDeterministicGuideCapture(false);
+            // TAA can run with raw per-pixel lighting and no GI history.
+            const bool taa = step < 2;
+            lighting.SetTemporalAAEnabled(taa);
+            // Keep the same source-only storage while switching GI sky lighting on, off and on.
+            settings.cone.specularOcclusion     = step == 0;
+            settings.cone.environmentLighting   = step != 2;
+            settings.cone.freezeDiffuseSampling = step >= 2;
             ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
-            server.SetRenderOption(RenderOption::eVoxelGI);
-            // Warm up until GI renders from a settled field, then require two identical steady frames.
-            bool settled = false;
-            for (uint32_t frame = 0; frame < 256 && !settled; ++frame)
+            if (!settings.cone.environmentLighting)
             {
-                ASSERT_EQ(server.DispatchRenderWorkloads(view), RenderFrameResult::eSubmitted);
+                // Precache declines this recording. The submitted retry must still set up the disabled sources.
+                ASSERT_TRUE(server.PrecacheSceneView(view));
+            }
+            lighting.SetGICapture(crop);
+            const uint32_t    frame  = hybrid->GetFrame();
+            const std::string passes = CaptureLiveScenePasses(*device, server, view, submitted, queues);
+            ASSERT_TRUE(submitted);
+            EXPECT_EQ(lighting.WasTemporalAAResolved(), taa);
+            EXPECT_EQ(hybrid->GetSamplingFrame(), settings.cone.freezeDiffuseSampling ? sampleFrame : sampleFrame + frame);
+            if (step >= 2)
+            {
+                EXPECT_EQ(fixture.scene->GetEnvironmentRevision(), environment);
+                EXPECT_GT(CountPassDependencies(*device, "EnvironmentSourceSetup", "EnvironmentSourceCenters"), 0u);
+            }
+            // Both primary lobes must work without a world table or probe placement.
+            EXPECT_GE(CountPassDependencies(*device, "PerPixelDiffuseTrace", "PerPixelDiffuseShade"), 1u);
+            EXPECT_GE(CountPassDependencies(*device, "PerPixelDiffuseShade", "SceneLighting"), 2u);
+            EXPECT_EQ(passes.find("WorldCacheResolve"), std::string::npos);
+            EXPECT_EQ(CountPassDependencies(*device, "EnvironmentSources", "PerPixelDiffuseShade"), 1u);
+            EXPECT_EQ(passes.find("PerPixelSpecularTrace") != std::string::npos, settings.cone.specularOcclusion);
+            if (settings.cone.specularOcclusion)
+            {
+                EXPECT_GE(CountPassDependencies(*device, "PerPixelSpecularTrace", "PerPixelSpecularShade"), 1u);
+                EXPECT_GE(CountPassDependencies(*device, "EnvironmentSources", "PerPixelSpecularShade"), 1u);
+                EXPECT_GE(CountPassDependencies(*device, "PerPixelSpecularShade", "SceneLighting"), 1u);
+            }
+            EXPECT_EQ(lighting.WasGICaptureRecorded(), supported);
+            device->WaitForPreviousFrames();
+            if (supported)
+            {
+                const HeapVector<Vec4> pixels = ReadStaticBuffer<Vec4>(crop.readback);
+                ASSERT_GE(pixels.size(), size_t(ZEN_GI_CAPTURE_COMPONENTS));
+                EXPECT_EQ(pixels[10].w, -1.f);
+                EXPECT_EQ(pixels[18].z, 1.f);
+                if (!settings.cone.environmentLighting)
+                {
+                    EXPECT_EQ(Vec3(pixels[8]), Vec3(0.f));
+                }
+                EXPECT_NEAR(pixels[2].x, pixels[5].x + pixels[6].x, 1e-5f);
+            }
+            device->NextFrame();
+        }
+#if ZEN_ENABLE_REBLUR
+        if (device->GetGPUInfo().supportStorageImageWithoutFormat)
+        {
+            SetGIDenoiser(settings.cone, GIDenoiser::Reblur);
+            settings.cone.freezeDiffuseSampling = false;
+            for (uint32_t step = 0; step < 6; ++step)
+            {
+                SCOPED_TRACE(step);
+                // Accumulate two jittered frames, then toggle TAA with REBLUR still active.
+                const bool taa = step < 2 || step == 4;
+                lighting.SetTemporalAAEnabled(taa);
+                // Coats need an independent guide. Edit the same material
+                // in place to exercise both transitions without resizing.
+                const bool coated = step == 2 || step == 3;
+                if (step == 2 || step == 4)
+                {
+                    sg::MaterialData material = glossy;
+                    if (coated)
+                    {
+                        material.clearcoatSheenSpecular.x = 1.0f;
+                        material.clearcoatSheenSpecular.y = 0.04f;
+                    }
+                    ASSERT_TRUE(fixture.scene->UpdateMaterial(1, material));
+                    ASSERT_TRUE(fixture.scene->CommitGeometryUpdates());
+                }
+                settings.cone.specularOcclusion = step != 5;
+                settings.cone.restirGI          = true;
+                settings.cone.restirHistory     = true;
+                settings.cone.restirSpatial     = step == 4;
+                settings.cone.perPixelSamples   = step >= 4 ? 0.25f : 1.0f;
+                settings.cone.reblurSettings    = step == 3 ? ReblurSettings{1, 0, 0, 0, 0, false} : ReblurSettings{};
+                ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
+                if (step == 0)
+                {
+                    ASSERT_TRUE(server.PrecacheSceneView(view));
+                }
+                lighting.SetGICapture(crop);
+                const std::string passes = CaptureLiveScenePasses(*device, server, view, submitted, queues);
+                ASSERT_TRUE(submitted);
+                ASSERT_TRUE(hybrid->GetRecordedSettings().reblur);
+                EXPECT_EQ(lighting.WasTemporalAAResolved(), taa);
+                EXPECT_EQ(passes.find("PerPixelTemporal"), std::string::npos);
+                EXPECT_EQ(passes.find("Clear (f)") != std::string::npos, step != 1);
+                EXPECT_EQ(passes.find("REBLUR_Specular - Temporal accumulation") != std::string::npos, coated);
+                EXPECT_EQ(passes.find("Temporal stabilization") != std::string::npos, step != 3);
+                EXPECT_EQ(passes.find("Pre-pass") != std::string::npos, step != 3);
+
+                EXPECT_EQ(passes.find("PerPixelReSTIR,"), std::string::npos);
+                if (step == 4)
+                {
+                    EXPECT_GE(CountPassDependencies(*device, "PerPixelDiffuseShade", "PerPixelReSTIRSpatial"), 1u);
+                }
+                EXPECT_EQ(passes.find("PerPixelReSTIRSpatial") != std::string::npos, step == 4);
+                const char* producer = step == 4 ? "PerPixelReSTIRSpatial" : "PerPixelDiffuseShade";
+                EXPECT_GE(CountPassDependencies(*device, producer, step >= 4 ? "PerPixelReconstruct" : "REBLURPrepare"), 1u);
+                EXPECT_GE(CountPassDependencies(*device, "REBLURResolve", "SceneLighting"), 2u);
                 device->WaitForPreviousFrames();
-                device->NextFrame();
-                settled = frame >= 8 && server.GetRenderingStatus().effective == RenderAlgorithm::eVoxelGI
-                       && !server.IsPreparingGI() && !server.IsRefiningGI();
-            }
-            ASSERT_TRUE(settled);
-            EXPECT_EQ(server.RequestVoxelGI()->UsesHardwareQueries(), hardware);
-            EXPECT_EQ(server.RequestVoxelGI()->UsesRayTracingPipeline(), hardware);
-            EXPECT_EQ(server.RequestVoxelGI()->UsesFieldTraversal(), !hardware);
-            bool              submitted = false;
-            std::string       queues;
-            const std::string first = CaptureLiveScenePasses(*device, server, view, submitted, queues);
-            ASSERT_TRUE(submitted);
-            if (pixelWorldCache)
-            {
-                EXPECT_EQ(CountPassDependencies(*device, "WorldCacheResolve", "HybridTrace") != 0, budgetAvailable);
-                server.RequestDeferredLightingRenderer()->SetDeterministicGuideCapture(true);
-            }
-            device->WaitForPreviousFrames();
-            device->NextFrame();
-            const std::string second = CaptureLiveScenePasses(*device, server, view, submitted, queues);
-            ASSERT_TRUE(submitted);
-            if (pixelWorldCache)
-            {
-                EXPECT_EQ(CountPassDependencies(*device, "WorldCacheResolve", "HybridTrace") != 0, budgetAvailable);
-            }
-            if (native && budgetAvailable)
-            {
-                if (hardware && !diffuseOnly)
-                {
-                    // Each counter is reset before its first atomic update.
-                    constexpr RDGDependencyReason update = RDGDependencyReason::eWriteAfterWrite;
-                    EXPECT_EQ(CountPassDependencies(*device, "ScreenProbeResetArgs", "GlossyTraceHits", update), 2u);
-                    // Both primary and direct records must reach the continuation shader.
-                    EXPECT_EQ(CountPassDependencies(*device, "GlossyTraceHits", "GlossyBounce"), 2u);
-                }
-                if (!spatial)
-                {
-                    EXPECT_GE(CountPassDependencies(*device, "ScreenProbeResolve", "ScreenProbeGather"), 1u);
-                }
-                if (!diffuseOnly)
-                {
-                    const NameID output = spatial ? "GlossySpatial" : "GlossyResolve";
-                    if (temporal)
-                    {
-                        EXPECT_GE(CountPassDependencies(*device, "GlossyTemporal", output), 3u);
-                    }
-                    else
-                    {
-                        EXPECT_EQ(second.find("GlossyTemporal"), std::string::npos);
-                    }
-                    const NameID consumer = temporal ? "ScreenProbeGatherSpecularGlossy" : "ScreenProbeGatherSpecular";
-                    EXPECT_GE(CountPassDependencies(*device, output, consumer), 1u);
-                }
-                if (temporal)
-                {
-                    // Both diffuse signals and the gathered probe noise feed pixel history before scene lighting.
-                    EXPECT_EQ(CountPassDependencies(*device, "ScreenProbeGather", "DiffuseGIFilter"), 3u);
-                    EXPECT_EQ(CountPassDependencies(*device, "DiffuseGIFilter", "SceneLighting"), 2u);
-                }
-                else
-                {
-                    EXPECT_GE(CountPassDependencies(*device, "ScreenProbeGather", "SceneLighting"), 2u);
-                }
-            }
-            device->WaitForPreviousFrames();
-            device->NextFrame();
-            RecordProperty(hardware ? "hardware_queues" : "compute_queues", queues);
-            EXPECT_EQ(first, second);
-            const HybridGIRenderer* hybrid = server.RequestDeferredLightingRenderer()->GetHybridGI();
-            if (native && !budgetAvailable)
-            {
-                EXPECT_EQ(hybrid->GetWorldCacheCapacity(), 0u);
-                EXPECT_EQ(hybrid->GetScreenProbeCount(), 0u);
-                EXPECT_EQ(hybrid->GetGIExtent(), glm::uvec2(side));
-                EXPECT_NE(second.find("HybridTrace"), std::string::npos);
-                EXPECT_EQ(second.find("ScreenProbeGather"), std::string::npos);
-                EXPECT_EQ(second.find("DiffuseGIFilter"), std::string::npos);
-                continue;
-            }
-            std::string expected = noSky    ? nativeWithoutSky
-                                 : native   ? (hardware ? nativePasses : nativeComputePasses)
-                                 : hardware ? hardwarePasses
-                                            : computePasses;
-            if (SupportsReceiverCoverage(device->GetGPUInfo(), side, side))
-            {
-                expected.insert(expected.find("OffScreen, ") + std::string_view("OffScreen, ").size(), "ReceiverCoverage, ");
-            }
-            if (pixelWorldCache)
-            {
-                if (budgetAvailable)
-                {
-                    expected.insert(expected.find(hardware ? "HybridGuidePrepare" : "HybridTrace"),
-                                    fill + "WorldCacheResolve, ");
-                }
-                EXPECT_EQ(hybrid->GetWorldCacheCapacity() != 0u, budgetAvailable);
-                EXPECT_EQ(hybrid->GetScreenProbeCount(), 0u);
-            }
-            if (gather && budgetAvailable)
-            {
-                expected.insert(expected.find("GIDenoiseAtrous0"), "GIDenoiseAntiFirefly, ");
-                expected.erase(expected.find("GIDenoiseAtrous2, "), std::string_view("GIDenoiseAtrous2, ").size());
-                // The traced reflection sky leaves the material's environment term as a signed difference.
-                expected.insert(expected.find("ReceiverVisibilityCoarse"), "HybridSpecularDifference, ");
-                EXPECT_EQ(hybrid->GetGIExtent(), glm::uvec2(side / 2u));
-            }
-            if (!temporal)
-            {
-                expected.erase(expected.find("DiffuseGIFilter, "), std::string_view("DiffuseGIFilter, ").size());
-            }
-            if (!spatial)
-            {
-                constexpr std::string_view probeAxes =
-                    "ScreenProbeSpatialHorizontal, ScreenProbeSpatialVertical, ScreenProbeSpread, ";
-                expected.replace(expected.find(probeAxes), probeAxes.size(), "ScreenProbeResolve, ");
-                constexpr std::string_view spatialPass = "GlossyTemporal, GlossySpatial, ";
-                expected.replace(expected.find(spatialPass), spatialPass.size(),
-                                 temporalOnly ? "GlossyTemporal, GlossyResolve, " : "GlossyResolve, ");
-            }
-            if (diffuseOnly)
-            {
-                const size_t firstSpecular = expected.find("ScreenProbePrefilter");
-                expected.erase(firstSpecular, expected.find("ScreenProbeGather") - firstSpecular);
-                expected.erase(expected.find("ScreenProbeGatherSpecular, "),
-                               std::string_view("ScreenProbeGatherSpecular, ").size());
-                expected.erase(expected.find("GlossyUncovered, "), std::string_view("GlossyUncovered, ").size());
-            }
-            if (native && !diffuseOnly)
-            {
-                if (temporal)
-                {
-                    const std::string_view previous = "ScreenProbeGatherSpecular, DiffuseGIFilter, ";
-                    expected.replace(expected.find(previous), previous.size(),
-                                     "DiffuseGIFilter, ScreenProbeGatherSpecularRough, ScreenProbeGatherSpecularGlossy, ");
-                }
-            }
-            EXPECT_EQ(second, expected) << queues;
-            if ((tier == 2u || temporalOnly) && budgetAvailable)
-            {
-                // A young estimate can still need the clamp even with spatial filtering.
-                // The complete history becomes eligible for skipping it after a held view.
-                for (uint32_t extra = 0; extra < 4; ++extra)
-                {
-                    ASSERT_EQ(server.DispatchRenderWorkloads(view), RenderFrameResult::eSubmitted);
-                    device->WaitForPreviousFrames();
-                    device->NextFrame();
-                }
-                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, expected));
-            }
-            if (tier == 2u && budgetAvailable)
-            {
-                // A held camera alone must not suppress the response to a changed light or sky.
-                EXPECT_GT(hybrid->GetStationaryReceiverFrames(), 1u);
-                light.intensity = 1.5f;
-                ASSERT_TRUE(fixture.scene->GetLights().Update(lightId, light));
-                std::string editedExpected = expected;
-                editedExpected.insert(editedExpected.find("WorldCacheLighting"), "LightOccluders, ");
-                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, editedExpected));
-                EXPECT_EQ(hybrid->GetStationaryReceiverFrames(), 0u);
-                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, expected));
-                EXPECT_EQ(hybrid->GetStationaryReceiverFrames(), 1u);
-
-                // Rotating the environment changes source directions but leaves the light occluders intact.
-                ASSERT_TRUE(fixture.scene->SetEnvironmentLighting(.5f, 45, true, false));
-                std::string rotatedExpected = expected;
-                rotatedExpected.insert(rotatedExpected.find("ScreenProbeSourceCenters"), "ScreenProbeSourceSetup, ");
-                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, rotatedExpected));
-                EXPECT_EQ(hybrid->GetStationaryReceiverFrames(), 0u);
-                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, expected));
-                EXPECT_EQ(hybrid->GetStationaryReceiverFrames(), 1u);
-
-                ASSERT_TRUE(fixture.scene->SetEnvironmentLighting(.5f, 0, true, false));
-                light.intensity = 1.0f;
-                ASSERT_TRUE(fixture.scene->GetLights().Update(lightId, light));
-            }
-            if ((tier == 2u || tier == 4u || tier == 9u) && budgetAvailable)
-            {
-                // Cover both probe backends and TAA alone. Jitter moves raster samples
-                // even when the scene camera is stationary on successive frames.
-                DeferredLightingRenderer& lighting = *server.RequestDeferredLightingRenderer();
-                GICapture                 crop{{43, 45, 11, 5}};
-                const uint64_t            bytes     = GICapture::Bytes(crop.region, view, device->GetGPUInfo());
-                const bool                supported = bytes != 0 && SupportsReceiverCoverage(device->GetGPUInfo(), side, side);
                 if (supported)
                 {
-                    RHIFlags<RHIBufferUsageFlagBits> usage;
-                    usage.SetFlags(RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer,
-                                   RHIBufferUsageFlagBits::eTransferDstBuffer);
-                    crop.output = Buffer(uint32_t(bytes), usage, nullptr, RHIBufferAllocateType::eGPU);
-                    crop.readback =
-                        Buffer(uint32_t(bytes), RHIFlags<RHIBufferUsageFlagBits>(RHIBufferUsageFlagBits::eTransferDstBuffer),
-                               nullptr, RHIBufferAllocateType::eCPURead);
-                    ASSERT_NE(crop.output, nullptr);
-                    ASSERT_NE(crop.readback, nullptr);
+                    const HeapVector<Vec4> pixels = ReadStaticBuffer<Vec4>(crop.readback);
+                    ASSERT_GE(pixels.size(), size_t(ZEN_GI_CAPTURE_COMPONENTS));
+                    EXPECT_EQ(pixels[27].w > 0.f, taa);
+                    if (step == 1)
+                    {
+                        // Static receiver motion must cancel the raster offset exactly once.
+                        EXPECT_NEAR(pixels[26].x, float(crop.region.x), 0.001f);
+                        EXPECT_NEAR(pixels[26].y, float(crop.region.y), 0.001f);
+                        EXPECT_GT(pixels[27].w, 1.f);
+                    }
+                    EXPECT_GT(glm::length(Vec3(pixels[9])), 0.f);
+                    EXPECT_NEAR(pixels[2].x, pixels[5].x + pixels[6].x, 1e-5f);
+                    EXPECT_TRUE(std::isfinite(pixels[3].x));
                 }
-                for (uint32_t frame = 0; frame < 3; ++frame)
-                {
-                    const bool taa = frame < 2;
-                    lighting.SetTemporalAAEnabled(taa);
-                    // Reject a wrapped crop between two valid submissions. The retry
-                    // has TAA disabled and must not contain the first capture's history.
-                    crop.region.x = frame == 1 ? UINT32_MAX : 43u;
-                    lighting.SetGICapture(crop);
-                    const std::string passes   = CaptureLiveScenePasses(*device, server, view, submitted, queues);
-                    const bool        captured = lighting.WasGICaptureRecorded();
-                    ASSERT_TRUE(submitted);
-                    EXPECT_EQ(captured, supported && frame != 1);
-                    EXPECT_EQ(passes.find("CaptureGI") != std::string::npos, captured);
-                    EXPECT_EQ(lighting.WasTemporalAAResolved(), taa);
-                    EXPECT_EQ(passes.find("TemporalAA") != std::string::npos, taa);
-                    EXPECT_NE(passes.find("ScreenProbeGather"), std::string::npos);
-                    EXPECT_EQ(passes.find("DiffuseGIFilter") != std::string::npos, temporal);
-                    EXPECT_EQ(passes.find("GlossyTemporal") != std::string::npos, temporal);
-                    EXPECT_EQ(passes.find("ScreenProbeTemporal"), std::string::npos);
-                    EXPECT_EQ(passes.find("JointReconstruction"), std::string::npos);
-                    if (temporal)
-                    {
-                        EXPECT_GT(hybrid->GetRecordedSettings().anchoredProbeHistoryFrames, 1u);
-                        EXPECT_EQ(hybrid->GetStationaryReceiverFrames(), frame == 1u ? 1u : 0u);
-                    }
-                    else
-                    {
-                        EXPECT_EQ(hybrid->GetRecordedSettings().anchoredProbeHistoryFrames, 1u);
-                    }
-                    device->WaitForPreviousFrames();
-                    if (captured)
-                    {
-                        CheckGICapture(crop.readback, temporal, taa);
-                    }
-                    device->NextFrame();
-                }
-                // A capture applies to one dispatch even while its buffers are still alive.
-                ASSERT_TRUE(CheckLiveSceneFrame(*device, server, view, expected));
-                EXPECT_FALSE(lighting.WasGICaptureRecorded());
-                if (tier == 9u)
-                {
-                    // Transition from an unfiltered gather with a warm world cache to independent frames.
-                    settings.cone.worldCacheReuse = false;
-                    ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
-                    uint32_t sampleFrame = 0u;
-                    for (uint32_t frame = 0; frame < 2u; ++frame)
-                    {
-                        const std::string passes = CaptureLiveScenePasses(*device, server, view, submitted, queues);
-                        ASSERT_TRUE(submitted);
-                        EXPECT_NE(passes.find("WorldCacheInitialize"), std::string::npos);
-                        EXPECT_NE(passes.find("ScreenProbeShadeCurrent"), std::string::npos);
-                        EXPECT_EQ(passes.find("ScreenProbeShadeMiss"), std::string::npos);
-                        EXPECT_EQ(passes.find("DiffuseGIFilter"), std::string::npos);
-                        if (frame > 0u)
-                        {
-                            EXPECT_EQ(hybrid->GetSamplingFrame(), sampleFrame);
-                        }
-                        sampleFrame = hybrid->GetSamplingFrame();
-                        device->WaitForPreviousFrames();
-                        device->NextFrame();
-                    }
-                    SetGIMethod(settings.cone, GIMethod::PerPixelDiffuse);
-                    const uint64_t environment = fixture.scene->GetEnvironmentRevision();
-                    for (uint32_t step = 0; step < 4; ++step)
-                    {
-                        // Keep the same source-only storage while switching GI sky lighting on, off and on.
-                        settings.cone.specularOcclusion     = step == 0;
-                        settings.cone.environmentLighting   = step != 2;
-                        settings.cone.freezeDiffuseSampling = step >= 2;
-                        ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
-                        if (!settings.cone.environmentLighting)
-                        {
-                            // Precache declines this recording. The submitted retry must still set up the disabled sources.
-                            ASSERT_TRUE(server.PrecacheSceneView(view));
-                        }
-                        lighting.SetGICapture(crop);
-                        const uint32_t    frame  = hybrid->GetFrame();
-                        const std::string passes = CaptureLiveScenePasses(*device, server, view, submitted, queues);
-                        ASSERT_TRUE(submitted);
-                        EXPECT_EQ(hybrid->GetSamplingFrame(),
-                                  settings.cone.freezeDiffuseSampling ? sampleFrame : sampleFrame + frame);
-                        if (step >= 2)
-                        {
-                            EXPECT_EQ(fixture.scene->GetEnvironmentRevision(), environment);
-                            EXPECT_GT(CountPassDependencies(*device, "ScreenProbeSourceSetup", "ScreenProbeSourceCenters"), 0u);
-                        }
-                        // Both primary lobes must work without a world table or probe placement.
-                        EXPECT_GE(CountPassDependencies(*device, "PerPixelDiffuseTrace", "PerPixelDiffuseShade"), 1u);
-                        EXPECT_GE(CountPassDependencies(*device, "PerPixelDiffuseShade", "SceneLighting"), 2u);
-                        EXPECT_EQ(CountPassDependencies(*device, "WorldCacheResolve", "PerPixelDiffuseShade"), 0u);
-                        EXPECT_EQ(CountPassDependencies(*device, "WorldCacheResolve", "PerPixelDiffuseTrace"), 0u);
-                        EXPECT_EQ(hybrid->GetWorldCacheCapacity(), 0u);
-                        EXPECT_EQ(hybrid->GetScreenProbeCount(), 0u);
-                        EXPECT_EQ(passes.find("WorldCacheResolve"), std::string::npos);
-                        EXPECT_EQ(CountPassDependencies(*device, "ScreenProbeSources", "PerPixelDiffuseShade"), 1u);
-                        EXPECT_EQ(passes.find("ScreenProbeGather,"), std::string::npos);
-                        EXPECT_EQ(passes.find("HybridTrace"), std::string::npos);
-                        EXPECT_EQ(passes.find("DiffuseGIFilter"), std::string::npos);
-                        EXPECT_EQ(passes.find("GlossyTraceHits"), std::string::npos);
-                        EXPECT_EQ(passes.find("ScreenProbePlacement"), std::string::npos);
-                        EXPECT_EQ(passes.find("PerPixelSpecularTrace") != std::string::npos, settings.cone.specularOcclusion);
-                        if (settings.cone.specularOcclusion)
-                        {
-                            EXPECT_GE(CountPassDependencies(*device, "PerPixelSpecularTrace", "PerPixelSpecularShade"), 1u);
-                            EXPECT_GE(CountPassDependencies(*device, "ScreenProbeSources", "PerPixelSpecularShade"), 1u);
-                            EXPECT_GE(CountPassDependencies(*device, "PerPixelSpecularShade", "SceneLighting"), 1u);
-                        }
-                        EXPECT_EQ(lighting.WasGICaptureRecorded(), supported);
-                        device->WaitForPreviousFrames();
-                        if (supported)
-                        {
-                            const HeapVector<Vec4> pixels = ReadStaticBuffer<Vec4>(crop.readback);
-                            ASSERT_GE(pixels.size(), size_t(ZEN_GI_CAPTURE_COMPONENTS));
-                            EXPECT_EQ(pixels[10].w, -1.f);
-                            EXPECT_EQ(pixels[18].z, 1.f);
-                            if (!settings.cone.environmentLighting)
-                            {
-                                EXPECT_EQ(Vec3(pixels[8]), Vec3(0.f));
-                            }
-                            EXPECT_NEAR(pixels[2].x, pixels[5].x + pixels[6].x, 1e-5f);
-                        }
-                        device->NextFrame();
-                    }
-                    // Submit a static fully covered receiver, decline its next
-                    // recording, then retry. Only submitted trials may carry mass.
-                    const VoxelGIRuntimeSettings rawSettings = settings;
-                    settings.cone.freezeDiffuseSampling      = false;
-                    settings.cone.historyFrames              = 2;
-                    settings.cone.atrousPasses               = 2;
-                    Vec3 previousReflection(0.f);
-                    for (uint32_t step = 0; step < 7; ++step)
-                    {
-                        SCOPED_TRACE(step);
-                        // Step 3 changes only the sample count. Both histories must restart at one frame.
-                        const bool spatial                   = step >= 4;
-                        settings.cone.perPixelSamples        = step < 3 ? 1u : 2u;
-                        settings.cone.specularOcclusion      = !spatial || step == 6;
-                        settings.cone.roughReflectionSpatial = step == 1 || step >= 5;
-                        SetGIDenoiser(settings.cone, !spatial    ? GIDenoiser::Temporal
-                                                     : step == 6 ? GIDenoiser::Spatial
-                                                                 : GIDenoiser::Spatiotemporal);
-                        ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
-                        const uint32_t frame = hybrid->GetFrame();
-                        if (step == 1)
-                        {
-                            ASSERT_TRUE(server.PrecacheSceneView(view));
-                            EXPECT_EQ(hybrid->GetFrame(), frame);
-                        }
-                        lighting.SetGICapture(crop);
-                        const std::string passes = CaptureLiveScenePasses(*device, server, view, submitted, queues);
-                        ASSERT_TRUE(submitted);
-                        EXPECT_EQ(hybrid->GetSamplingFrame(), sampleFrame + frame * settings.cone.perPixelSamples);
-                        EXPECT_EQ(passes.find("PerPixelDiffuseTemporal") != std::string::npos,
-                                  supported && (step == 4 || step == 5));
-                        EXPECT_EQ(passes.find("PerPixelTemporal") != std::string::npos, supported && !spatial);
-                        if (supported && !spatial)
-                        {
-                            // The temporal pass consumes and finishes the raw image in place.
-                            EXPECT_GE(CountPassDependencies(*device, "PerPixelSpecularShade", "PerPixelTemporal",
-                                                            RDGDependencyReason::eWriteAfterWrite),
-                                      1u);
-                            EXPECT_GE(CountPassDependencies(*device, "PerPixelTemporal", "SceneLighting"), 1u);
-                        }
-                        EXPECT_EQ(passes.find("PerPixelDiffuseSpatial") != std::string::npos, spatial);
-                        EXPECT_EQ(passes.find("GlossyTemporal"), std::string::npos);
-                        EXPECT_EQ(passes.find("PerPixelSpecularShade") != std::string::npos, settings.cone.specularOcclusion);
-                        const bool filterReflection = supported && step == 1;
-                        EXPECT_EQ(passes.find("PerPixelSpecularSpatial") != std::string::npos, filterReflection);
-                        if (filterReflection)
-                        {
-                            EXPECT_GE(CountPassDependencies(*device, "PerPixelTemporal", "PerPixelSpecularSpatial",
-                                                            RDGDependencyReason::eWriteAfterWrite),
-                                      1u);
-                            EXPECT_GE(CountPassDependencies(*device, "PerPixelSpecularSpatial", "SceneLighting"), 1u);
-                        }
-                        EXPECT_EQ(passes.find("ScreenProbeSpecularSpatial"), std::string::npos);
-                        EXPECT_EQ(passes.find("ScreenProbeSpatialHorizontal"), std::string::npos);
-                        EXPECT_EQ(passes.find("DiffuseGIFilter"), std::string::npos);
-                        EXPECT_FALSE(lighting.WasTemporalAAResolved());
-                        EXPECT_EQ(hybrid->GetWorldCacheCapacity(), 0u);
-                        device->WaitForPreviousFrames();
-                        if (supported)
-                        {
-                            const HeapVector<Vec4> pixels = ReadStaticBuffer<Vec4>(crop.readback);
-                            ASSERT_GE(pixels.size(), size_t(ZEN_GI_CAPTURE_COMPONENTS));
-                            const bool reused = step == 1 || step == 2 || step == 5;
-                            EXPECT_EQ(pixels[18].z, 1.0f);
-                            EXPECT_EQ(pixels[19].w, 1.0f);
-                            EXPECT_NEAR(pixels[18].w, reused ? 1.0f : 0.0f, .001f);
-                            // The raw reflection contains this frame's compact light. Only
-                            // the residual can enter the two-frame history on the accepted side.
-                            if (!spatial)
-                            {
-                                const Vec3 source(pixels[22]);
-                                const Vec3 residual = Vec3(pixels[23]) - source;
-                                const Vec3 expectedReflection =
-                                    source + (reused ? (previousReflection + residual) * .5f : residual);
-                                EXPECT_EQ(pixels[21].w, reused ? 2.f : 1.f);
-                                EXPECT_EQ(pixels[24].w, reused ? .5f : 0.f);
-                                EXPECT_LT(glm::length(Vec3(pixels[24]) - expectedReflection), .001f);
-                                previousReflection = Vec3(pixels[24]) - source;
-                            }
-                            for (uint32_t channel = 0; channel < 2; ++channel)
-                            {
-                                EXPECT_NEAR(pixels[18][channel], reused ? 2.0f : 1.0f, .001f);
-                                EXPECT_NEAR(pixels[16 + channel].w, reused ? .5f : 0.0f, .001f);
-                                if (!reused)
-                                {
-                                    EXPECT_EQ(Vec3(pixels[16 + channel]), Vec3(pixels[19 + channel]));
-                                }
-                                if (!spatial)
-                                {
-                                    EXPECT_NEAR(pixels[8 + channel].x, pixels[16 + channel].x, .001f);
-                                }
-                            }
-                        }
-                        device->NextFrame();
-                    }
-#if ZEN_ENABLE_REBLUR
-                    if (device->GetGPUInfo().supportStorageImageWithoutFormat)
-                    {
-                        settings = rawSettings;
-                        SetGIDenoiser(settings.cone, GIDenoiser::Reblur);
-                        settings.cone.freezeDiffuseSampling = false;
-                        for (uint32_t step = 0; step < 6; ++step)
-                        {
-                            SCOPED_TRACE(step);
-                            // Coats need an independent guide. Edit the same material
-                            // in place to exercise both transitions without resizing.
-                            const bool coated = step == 2 || step == 3;
-                            if (step == 2 || step == 4)
-                            {
-                                sg::MaterialData material = glossy;
-                                if (coated)
-                                {
-                                    material.clearcoatSheenSpecular.x = 1.0f;
-                                    material.clearcoatSheenSpecular.y = 0.04f;
-                                }
-                                ASSERT_TRUE(fixture.scene->UpdateMaterial(1, material));
-                                ASSERT_TRUE(fixture.scene->CommitGeometryUpdates());
-                            }
-                            settings.cone.specularOcclusion = step != 5;
-                            settings.cone.reblurSettings = step == 3 ? ReblurSettings{1, 0, 0, 0, 0, false} : ReblurSettings{};
-                            ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
-                            if (step == 0)
-                            {
-                                ASSERT_TRUE(server.PrecacheSceneView(view));
-                            }
-                            lighting.SetGICapture(crop);
-                            const std::string passes = CaptureLiveScenePasses(*device, server, view, submitted, queues);
-                            ASSERT_TRUE(submitted);
-                            ASSERT_TRUE(hybrid->GetRecordedSettings().reblur);
-                            EXPECT_EQ(passes.find("PerPixelTemporal"), std::string::npos);
-                            EXPECT_EQ(passes.find("Clear (f)") != std::string::npos, step != 1);
-                            EXPECT_EQ(passes.find("REBLUR_Specular - Temporal accumulation") != std::string::npos, coated);
-                            EXPECT_EQ(passes.find("Temporal stabilization") != std::string::npos, step != 3);
-                            EXPECT_EQ(passes.find("Pre-pass") != std::string::npos, step != 3);
-                            EXPECT_GE(CountPassDependencies(*device, "PerPixelDiffuseShade", "REBLURPrepare"), 2u);
-                            EXPECT_GE(CountPassDependencies(*device, "REBLURResolve", "SceneLighting"), 2u);
-                            device->WaitForPreviousFrames();
-                            if (supported)
-                            {
-                                const HeapVector<Vec4> pixels = ReadStaticBuffer<Vec4>(crop.readback);
-                                ASSERT_GE(pixels.size(), size_t(ZEN_GI_CAPTURE_COMPONENTS));
-                                EXPECT_GT(glm::length(Vec3(pixels[9])), 0.f);
-                                EXPECT_NEAR(pixels[2].x, pixels[5].x + pixels[6].x, 1e-5f);
-                                EXPECT_TRUE(std::isfinite(pixels[3].x));
-                            }
-                            device->NextFrame();
-                        }
-                    }
-#endif
-                    // The diffuse hit shader may read only resolved records. The legacy
-                    // reuse switch cannot override the selected higher-bounce mode.
-                    settings                          = rawSettings;
-                    settings.cone.worldCacheBudgetMiB = 1;
-                    SetGIDenoiser(settings.cone, GIDenoiser::Temporal);
-                    for (uint32_t step = 0; step < 6; ++step)
-                    {
-                        SCOPED_TRACE(step);
-                        const bool persistent         = step >= 2;
-                        settings.cone.higherBounces   = persistent ? GIHigherBounces::Persistent : GIHigherBounces::Fresh;
-                        settings.cone.worldCacheReuse = !persistent;
-                        if (step == 4)
-                        {
-                            settings.cone.indirectIntensity *= .5f;
-                        }
-                        if (step == 5)
-                        {
-                            settings.cone.analyticLighting = !settings.cone.analyticLighting;
-                        }
-                        ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
-                        if (step == 3)
-                        {
-                            ASSERT_TRUE(server.PrecacheSceneView(view));
-                        }
-                        lighting.SetGICapture(step == 1 ? GICapture{} : crop);
-                        const std::string passes = CaptureLiveScenePasses(*device, server, view, submitted, queues);
-                        ASSERT_TRUE(submitted);
-                        EXPECT_TRUE(hybrid->GetRecordedSettings().UsesHigherBounces());
-                        EXPECT_EQ(hybrid->GetRecordedSettings().worldCacheReuse, persistent);
-                        const uint32_t capacity = hybrid->GetWorldCacheCapacity();
-                        EXPECT_GT(capacity, 0u);
-                        EXPECT_LE(uint64_t(capacity) * WorldCacheBytesPerCell(ZEN_WORLD_HIGHER_RECORDS)
-                                      + WorldCacheLightingBytes,
-                                  1u << 20);
-                        // Intensity is applied at the receiver. A new lighting policy
-                        // invalidates both the receiver and the unscaled world records.
-                        EXPECT_EQ(passes.find("WorldCacheInitialize") != std::string::npos, step <= 2 || step == 5);
-                        EXPECT_GE(CountPassDependencies(*device, "WorldCacheResolve", "PerPixelDiffuseShade"), 1u);
-                        EXPECT_EQ(CountPassDependencies(*device, "WorldCacheResolve", "PerPixelDiffuseTrace"), 0u);
-                        EXPECT_EQ(passes.find("GlossyTraceHits"), std::string::npos);
-                        device->WaitForPreviousFrames();
-                        if (supported && step != 1)
-                        {
-                            const HeapVector<Vec4> pixels = ReadStaticBuffer<Vec4>(crop.readback);
-                            ASSERT_GE(pixels.size(), size_t(ZEN_GI_CAPTURE_COMPONENTS));
-                            EXPECT_NEAR(pixels[18].w, step == 3 ? 1.f : 0.f, .001f);
-                            EXPECT_TRUE(pixels[25].w == -1.f || pixels[25].w == 0.f || pixels[25].w == 1.f);
-                            if (pixels[25].w <= 0.f)
-                            {
-                                EXPECT_EQ(Vec3(pixels[25]), Vec3(0.f));
-                            }
-                        }
-                        device->NextFrame();
-                    }
-                    settings = rawSettings;
-                    // Return at the same extent with specular, filter and history off.
-                    SetGIMethod(settings.cone, GIMethod::ScreenProbes);
-                    ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
-                    lighting.SetGICapture(crop);
-                    const std::string restored = CaptureLiveScenePasses(*device, server, view, submitted, queues);
-                    ASSERT_TRUE(submitted);
-                    EXPECT_NE(restored.find("ScreenProbeGather,"), std::string::npos);
-                    EXPECT_EQ(lighting.WasGICaptureRecorded(), supported);
-                    device->WaitForPreviousFrames();
-                    if (supported)
-                    {
-                        const HeapVector<Vec4> pixels = ReadStaticBuffer<Vec4>(crop.readback);
-                        ASSERT_GE(pixels.size(), size_t(ZEN_GI_CAPTURE_COMPONENTS));
-                        EXPECT_GT(pixels[10].w, 0.f);
-                        EXPECT_NEAR(pixels[2].x, pixels[5].x + pixels[6].x, 1e-5f);
-                    }
-                    device->NextFrame();
-                }
-            }
-            if (native)
-            {
-                EXPECT_EQ(hybrid->GetGIExtent(), glm::uvec2(side));
-                EXPECT_EQ(hybrid->GetScreenProbeCount(), 72u);
-                EXPECT_NE(hybrid->GetWorldCacheCapacity(), 0u);
+                device->NextFrame();
             }
         }
+#endif
 
+        lighting.SetTemporalAAEnabled(false);
+        lighting.SetGICapture({});
         // A shadow inspection skips scene culling and lighting. Its submission
         // must not advance or invalidate the previous view's hybrid history.
         const HybridGIRenderer* previous = server.RequestDeferredLightingRenderer()->GetHybridGI();

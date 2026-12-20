@@ -17,7 +17,6 @@
 #include "ZenRender/Features/RendererUtils.h"
 #include "ZenRender/Features/GBuffer.h"
 #include "ZenRender/Features/SceneCulling.h"
-#include "ZenRender/Features/GI/VoxelizerBase.h"
 #include "ZenRender/Features/GI/VoxelGIRenderer.h"
 #include "ZenRender/Features/GI/HybridGIRenderer.h"
 #include "ZenRender/Features/SceneShadowRenderer.h"
@@ -374,79 +373,6 @@ protected:
 };
 
 // Exercise the actual shared allocation/reset contract without loading a scene or GPU shaders.
-class TestVoxelVolumes : public VoxelizerBase
-{
-public:
-    TestVoxelVolumes(TestRHI&      backend,
-                     RenderDevice* device,
-                     DataFormat    format,
-                     bool          radianceInputs = false,
-                     uint32_t      dimension      = 8) :
-        VoxelizerBase(device), m_backend(backend), m_radianceInputs(radianceInputs)
-    {
-        m_voxelTexResolution = dimension;
-
-        m_voxelCount         = dimension * dimension * dimension;
-
-        m_voxelTexFormat     = format;
-    }
-
-    void Init(uint32_t = 0) override
-    {
-        RHIShaderCreateInfo info;
-
-        info.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
-
-        info.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "VoxelGI/clear_owners.comp.spv";
-
-        RegisterReflectedShader(m_backend, "VoxelClearOwnersSP", info);
-
-        CreateTestShaderProgram(static_cast<RenderDevice*>(m_pRenderDevice), "VoxelClearOwnersSP");
-
-        PrepareTextures();
-
-        // Mock fixtures select their policy explicitly, independent of engine.cfg.
-        m_requestAveragedReflectance = false;
-
-        if (m_radianceInputs)
-        {
-            EXPECT_TRUE(EnableRadianceInputs());
-        }
-    }
-
-    bool BeginVolumeUpdate(RenderGraph& graph, RDGQueuePreference preference = RDGQueuePreference::eDefault)
-    {
-        return BeginVoxelization(graph, preference);
-    }
-
-    void ResolveVolume(RenderGraph& graph)
-    {
-        ResolveSurface(graph, RDGQueuePreference::eDefault);
-    }
-
-    void EnableAveragedReflectanceForTest()
-    {
-        m_requestAveragedReflectance = true;
-
-        m_reflectanceBudgetBytes     = 8 * 1024 * 1024;
-
-        RHIShaderCreateInfo info;
-
-        info.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
-
-        info.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "VoxelGI/clear_owners_averaged.comp.spv";
-
-        RegisterReflectedShader(m_backend, "VoxelClearOwnersAveragedSP", info);
-
-        CreateTestShaderProgram(static_cast<RenderDevice*>(m_pRenderDevice), "VoxelClearOwnersAveragedSP");
-    }
-
-private:
-    TestRHI& m_backend;
-    bool     m_radianceInputs;
-};
-
-
 inline RDGResourceInfo DescribeResource(RDGResourceManager* resources, RDGResource resource)
 {
     RDGResourceInfo info;

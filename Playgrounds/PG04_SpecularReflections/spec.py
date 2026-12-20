@@ -297,20 +297,19 @@ def run_verify(
 
     if not view_filter or view_filter in 'horizon__white':
         view = _horizon_view(scene_dir(scene_cache) / 'horizon')
-        for backend in ('hardware', 'compute'):
-            out = run_dir / PLAYGROUND_ID / 'horizon' / backend
-            _, linear, meta, cmd = capture_view_zenapp(view, out, exe=exe, backend=backend)
-            if linear is None:
-                raise RuntimeError('Horizon continuity requires linear RGB')
-            x, y = view.width // 2, view.height // 2
-            left, strip, right = linear[y - 16:y + 16, x - 1:x + 2].mean(axis=(0, 2))
-            covered = float((left + right) * 0.5)
-            # Coverage alone cannot restore the full white sky or extinguish the lobe.
-            passed = bool(0 < covered < 0.2 and 0 < strip < 0.2 and abs(strip - covered) < 0.02)
-            all_checks.append(dict(name=f'horizon_{backend}', view='horizon', env='white', oracle='analytic',
-                                   passed=passed, failed_checks=[] if passed else ['horizon_continuity'],
-                                   summary=f'Linear reflection, covered {covered:.4f}, uncovered {strip:.4f}'))
-            provs[f'horizon_{backend}'] = build_provenance(exe, view.setup_path, [cmd], meta)
+        out = run_dir / PLAYGROUND_ID / 'horizon' / 'hardware'
+        _, linear, meta, cmd = capture_view_zenapp(view, out, exe=exe)
+        if linear is None:
+            raise RuntimeError('Horizon continuity requires linear RGB')
+        x, y = view.width // 2, view.height // 2
+        left, strip, right = linear[y - 16:y + 16, x - 1:x + 2].mean(axis=(0, 2))
+        covered = float((left + right) * 0.5)
+        # Coverage alone cannot restore the full white sky or extinguish the lobe.
+        passed = bool(0 < covered < 0.2 and 0 < strip < 0.2 and abs(strip - covered) < 0.02)
+        all_checks.append(dict(name='horizon_hardware', view='horizon', env='white', oracle='analytic',
+                               passed=passed, failed_checks=[] if passed else ['horizon_continuity'],
+                               summary=f'Linear reflection, covered {covered:.4f}, uncovered {strip:.4f}'))
+        provs['horizon_hardware'] = build_provenance(exe, view.setup_path, [cmd], meta)
 
     return {
         'id': PLAYGROUND_ID,

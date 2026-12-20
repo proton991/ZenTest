@@ -1,7 +1,17 @@
 #include "RenderCoreGPUFixture.h"
+#include "Graphics/RenderCore/TextureStreaming.h"
+#include "Graphics/RenderCore/TextureDemand.h"
+
+#if ZEN_TEST_WORLD_ASSETS
+#include "../../Support/AssemblyFiles.h"
+#include "Systems/SceneEditor.h"
+#endif
 
 namespace
 {
+#if ZEN_TEST_WORLD_ASSETS
+#include "Modules/WorldStreamingTests.inl"
+#endif
 #include "Modules/CompactGBufferTests.inl"
 #include "Modules/SceneGeometryUpdatesTests.inl"
 #include "Modules/SceneCullingTests.inl"

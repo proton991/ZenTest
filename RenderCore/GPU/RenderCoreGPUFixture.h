@@ -10,7 +10,6 @@
 #include "ZenRender/Scene/SceneRayQuery.h"
 #include "ZenRender/Scene/DistanceFieldScene.h"
 #include "ZenRender/Features/ComputeDispatch.h"
-#include "ZenRender/Features/GI/VoxelizerBase.h"
 #include "ZenRender/Features/GI/VoxelGIRenderer.h"
 #include "ZenRender/Features/GI/HybridGIRenderer.h"
 #include "ZenRender/Features/SceneShadowRenderer.h"
@@ -88,6 +87,10 @@ protected:
                                         std::span<RHIAccelerationStructure* const> references = {});
 
     void CheckQueryQueue(const RenderGraph& graph, uint32_t expectedQueries = 1) const;
+
+    struct TriangleBuild;
+    void CreateTriangleBuild(TriangleBuild& rig);
+    void AllocateTriangleBuild(TriangleBuild& rig);
 
     void AllocateBuildScratch(RHIAccelerationStructureBuildInfo& build);
 

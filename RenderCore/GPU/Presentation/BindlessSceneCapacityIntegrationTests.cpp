@@ -7,6 +7,7 @@
 #include "SceneGraph/Scene.h"
 #include "SceneGraph/Texture.h"
 #include <gtest/gtest.h>
+#include <cstring>
 #include <string>
 
 namespace
@@ -32,6 +33,10 @@ struct TexelScene
             texture->format                = asset::Format::R8G8B8A8_UNORM;
 
             texture->bytesData             = {255, 0, 0, 255};
+            if (texel + 1 == textureCount)
+            {
+                texture->bytesData = {0, 255, 0, 255};
+            }
 
             scene.AddComponent(std::move(texture));
         }
@@ -102,47 +107,46 @@ protected:
         }
     }
 
-    // Binds every scene texture and sampler through the global heaps in one compute pass.
+    // Only the slot beyond the default heap capacity contains a green texel.
     bool ExecuteSceneBinding(const RenderScene& scene)
     {
+        ShaderProgram* program =
+            ZEN_NEW() ComputeFileSP(m_device.Get(), "BindlessCapacitySP", "Tests/scene_bindless_capacity.comp.spv");
+        m_device->GetShaderProgramManager().StoreProgram(program);
         RHIBufferCreateInfo info{};
-
-        info.size         = 3 * sizeof(uint32_t);
-
-        info.allocateType = RHIBufferAllocateType::eGPU;
-
+        info.size         = sizeof(Vec4);
+        info.allocateType = RHIBufferAllocateType::eCPURead;
         info.usageFlags.SetFlag(RHIBufferUsageFlagBits::eStorageBuffer);
-
-        RHIBuffer* indirect = m_device->CreateBuffer(info);
-
-        RenderGraph& graph  = *m_device->GetCurrentFrameRDG();
-
-        bool executed       = indirect != nullptr && graph.Begin();
-
+        RHIBuffer*   readback = m_device->CreateBuffer(info);
+        RenderGraph& graph    = *m_device->GetCurrentFrameRDG();
+        bool         executed = program->GetShader() && readback && graph.Begin();
         if (executed)
         {
             RDGComputePassDesc pass;
-
-            pass.SetShaderProgramName("ResetComputeIndirectSP");
-
-            pass.BindStorageBuffer("IndirectBuffer", indirect, RDGContentGuarantee::eFullWrite);
-
-            BindSceneTextureArray(pass, m_device->CreateSampler({}), scene.GetSceneTextureViews(), scene.GetSceneSamplers());
-
+            pass.SetShaderProgramName("BindlessCapacitySP");
+            pass.BindValue("uSlots", glm::uvec4(GetOversizedTextureCount() - 1, 0, 0, 0));
+            pass.BindStorageBuffer("Results", readback, RDGContentGuarantee::eFullWrite);
+            BindSceneTextureArray(pass, m_device->CreateSampler({}), scene);
             graph.AddComputePass(std::move(pass)).RecordPassCommands(DispatchOnce);
-
             executed = graph.End() && m_device->ExecuteRenderGraph(graph);
-
             EXPECT_TRUE(executed) << graph.GetResult().message;
-
             m_device->FlushRHIThread();
-
             m_device->WaitForIdle();
         }
-
-        m_device->DestroyBuffer(indirect);
-
-        return executed && !m_device->AreSubmissionsBlocked();
+        bool matched = false;
+        if (executed && !m_device->AreSubmissionsBlocked())
+        {
+            const uint8_t* data = readback->Map();
+            if (data)
+            {
+                Vec4 color;
+                std::memcpy(&color, data, sizeof(color));
+                matched = color == Vec4(0, 1, 0, 1);
+                readback->Unmap();
+            }
+        }
+        m_device->DestroyBuffer(readback);
+        return matched;
     }
 
     static void DispatchOnce(RDGPassCmdEncoder& encoder)

@@ -17,13 +17,10 @@ class AccumulateGITests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.prefix = Path(tmp.name, "test.ppm")
         self.output = Path(tmp.name, "estimates")
-        self.meta = dict(width=2, height=1, giMethod="per-pixel-diffuse", giHigherBounces="off",
+        self.meta = dict(width=2, height=1, giMethod="per-pixel-diffuse", perPixelSamples=1, perPixelReSTIR=False,
                          projectionViewBits=np.eye(4, dtype="<f4").view("<u4").ravel().tolist(),
-                         freezeDiffuseSampling=False, temporalAAResolved=False, giTemporalFilter=False,
-                         giSpatialFilter=False, giDenoiser=False, glossyDenoiser=False, diffuseProbeHistory=False,
-                         specularProbeHistory=False, roughReflectionHistory=False, glossyReflectionHistory=False,
-                         roughReflectionSpatial=False, outputHistory=False, worldCacheReuse=False,
-                         restirHistory=False, skyGuideHistory=False, screenProbeCount=0)
+                         freezeDiffuseSampling=False, temporalAAResolved=False, giDenoiser=False,
+                         restirHistory=False, reblur=False)
 
     def write(self, n, rgb, **changes):
         path = f"{self.prefix}.frame-{n}.ppm"
@@ -55,9 +52,12 @@ class AccumulateGITests(unittest.TestCase):
         self.write(5, rgb, perPixelSamples=2)
         with self.assertRaisesRegex(ValueError, "one sample per frame"):
             accumulate(self.prefix, self.output / "two-samples", 5, [2])
+        self.write(5, rgb, perPixelReSTIR=True)
+        with self.assertRaisesRegex(ValueError, "independent rays"):
+            accumulate(self.prefix, self.output / "reused", 5, [2])
         self.write(5, rgb)
         for i, changes in enumerate([dict(giSamplingFrame=8), dict(projectionViewBits=[0] * 16),
-                                     dict(giSpatialFilter=True), {}]):
+                                     dict(giSpatialFilter=True), dict(reblur=True), {}]):
             with self.subTest(changes=changes):
                 self.write(6, rgb if changes else rgb * np.nan, **changes)
                 output = self.output / str(i)

@@ -75,7 +75,6 @@ def generate_motion(out: Path, sky: Path, force: bool):
         eye=camera[0]['eye'], target=camera[0]['target'], width=WIDTH, height=HEIGHT,
         fov_degrees=math.degrees(2 * math.atan(.5)),
     )
-    setup['rendering']['gi']['cone']['worldCacheBudgetMiB'] = 64
     return dict(
         setup=str(write_json(out / 'reflection_motion.zenrender', setup)),
         camera=str(write_json(out / 'reflection_camera.json', {'keys': camera})),
@@ -99,8 +98,8 @@ def _edge(profile, center, width):
 def _load_frame(prefix, f, taa, keyframe):
     rgb, linear, meta = load_capture_pair(Path(f'{prefix}.frame-{f}.ppm'))
     expected = dict(width=WIDTH, height=HEIGHT, framebufferWidth=WIDTH, framebufferHeight=HEIGHT,
-                    fullscreen=False, backend='hardware', giMethod='screen-probes', tierFallback='',
-                    receiverGIFilter=True, temporalAAResolved=taa, sceneFrames=f, giSamplingFrame=f - 1,
+                    fullscreen=False, backend='hardware', giMethod='per-pixel-diffuse', tierFallback='',
+                    reblur=True, temporalAAResolved=taa, sceneFrames=f, giSamplingFrame=f - 1,
                     scenePathKeyFrame=keyframe)
     for key, value in expected.items():
         if meta[key] != value:
@@ -173,7 +172,7 @@ def _capture(prefix, setup, frames, taa, exe, *options):
     args = [
         f'--setup={setup}', *options,
         '--fixed-step', '--windowed', f'--width={WIDTH}', f'--height={HEIGHT}', '--validation=required',
-        '--backend=hardware', '--gi-method=screen-probes', '--no-ui', '--vsync=0', '--async-compute=0',
+        '--backend=hardware', '--gi-method=per-pixel-diffuse', '--no-ui', '--vsync=0', '--async-compute=0',
         '--warmup-frames=0', f'--taa={int(taa)}', f'--frames={frames[-1]}',
         f'--capture={prefix}', '--capture-frames=' + ','.join(map(str, frames)),
     ]

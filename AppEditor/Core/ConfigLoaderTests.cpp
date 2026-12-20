@@ -235,65 +235,7 @@ TEST(ConfigLoaderTests, ExplicitFbxPathUsesExistingModelConfigurationKeys)
     EXPECT_EQ(config.GetDefaultModelPath(), (directory / "Scenes/interior.fbx").generic_string());
 }
 
-TEST(ConfigLoaderTests, VoxelWorkgroupsRespectInvocationAndPerAxisLimits)
-{
-    struct Case
-    {
-        uint32_t                invocations;
-        std::array<uint32_t, 3> limits;
-        glm::uvec3              expected;
-    };
 
-    const Case cases[] = {
-        {64, {128, 128, 64}, {4, 4, 4}},  {127, {128, 128, 64}, {4, 4, 4}},    {128, {128, 128, 64}, {8, 4, 4}},
-        {255, {128, 128, 64}, {8, 4, 4}}, {256, {128, 128, 64}, {8, 8, 4}},    {511, {128, 128, 64}, {8, 8, 4}},
-        {512, {128, 128, 64}, {8, 8, 8}}, {1024, {1024, 1024, 64}, {8, 8, 8}}, {1024, {4, 128, 64}, {4, 4, 4}},
-        {1024, {128, 4, 64}, {8, 4, 4}},  {1024, {128, 128, 4}, {8, 8, 4}}};
-
-    for (const Case& test : cases)
-    {
-        zen::RHIGPUInfo info;
-
-        info.maxComputeWorkGroupInvocations = test.invocations;
-
-        info.maxComputeWorkGroupSize        = test.limits;
-
-        const glm::uvec3 size               = zen::rc::ResolveVoxelVolumeWorkgroupSize(info);
-
-        EXPECT_EQ(size, test.expected);
-
-        EXPECT_LE(size.x * size.y * size.z, test.invocations);
-
-        for (uint32_t axis = 0; axis < 3; ++axis)
-        {
-            EXPECT_LE(size[axis], test.limits[axis]);
-        }
-    }
-}
-
-TEST(ConfigLoaderTests, VoxelDispatchCoversWholeVolumesAndSmallMips)
-{
-    for (uint32_t invocations : {64u, 128u, 256u, 512u})
-    {
-        zen::RHIGPUInfo info;
-
-        info.maxComputeWorkGroupInvocations = invocations;
-
-        const glm::uvec3 size               = zen::rc::ResolveVoxelVolumeWorkgroupSize(info);
-
-        for (uint32_t dimension : {1u, 2u, 4u, 7u, 8u, 9u, 64u, 128u, 256u})
-        {
-            const glm::uvec3 groups = zen::rc::GetVoxelVolumeDispatchGroups(dimension, info);
-
-            for (uint32_t axis = 0; axis < 3; ++axis)
-            {
-                EXPECT_GE(groups[axis] * size[axis], dimension);
-
-                EXPECT_LT((groups[axis] - 1u) * size[axis], dimension);
-            }
-        }
-    }
-}
 } // namespace
 #include "Graphics/RenderCore/SceneLighting.h"
 

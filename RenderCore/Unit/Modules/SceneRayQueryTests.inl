@@ -190,7 +190,7 @@ protected:
         device->GetRDGMetrics().SetSink({});
         RHIShaderCreateInfo shader;
         shader.stageFlags.SetFlag(RHIShaderStageFlagBits::eCompute);
-        shader.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "VoxelGI/Calibration/ray_query_check.comp.spv";
+        shader.spirvFileName[ToUnderlying(RHIShaderStage::eCompute)] = "GI/Calibration/ray_query_check.comp.spv";
         RegisterReflectedShader(*rhi, "PortableRayQuery", shader);
         CreateTestShaderProgram(device, "PortableRayQuery");
     }
@@ -517,6 +517,14 @@ TEST_P(SceneRayQueryCacheTest, DeclinedCandidatesReuseStorageAndRemainBudgeted)
         device->NextFrame();
     }
     EXPECT_GT(warmedBytes, 0u);
+    const SceneRayQuery::StructureMemoryBreakdown breakdown = queries.GetStructureMemoryBreakdown();
+    EXPECT_EQ(breakdown.blasCount, 0u);
+    EXPECT_EQ(breakdown.tlasCount, slots);
+    EXPECT_EQ(breakdown.blasLogicalBytes, 0u);
+    EXPECT_EQ(breakdown.tlasLogicalBytes, uint64_t(slots) * 4096u);
+    EXPECT_EQ(breakdown.blasAllocationBytes, 0u);
+    EXPECT_EQ(breakdown.tlasAllocationBytes, 0u);
+    EXPECT_EQ(breakdown.totalMemoryBytes, warmedBytes);
     EXPECT_FALSE(queries.BuildRenderGraph(*device->GetCurrentFrameRDG(), scene, warmedBytes - 1));
     EXPECT_STREQ(queries.GetReason(), "acceleration_structure_budget");
     EXPECT_EQ(rhi->bufferCreations, warmedCreations);
@@ -525,6 +533,10 @@ TEST_P(SceneRayQueryCacheTest, DeclinedCandidatesReuseStorageAndRemainBudgeted)
     // Prune completed retirements before the tiny budget rejects a new snapshot.
     EXPECT_FALSE(queries.BuildRenderGraph(*device->GetCurrentFrameRDG(), scene, 1));
     EXPECT_EQ(queries.GetMemoryBytes(), 0u);
+    const SceneRayQuery::StructureMemoryBreakdown cleared = queries.GetStructureMemoryBreakdown();
+    EXPECT_EQ(cleared.blasCount, 0u);
+    EXPECT_EQ(cleared.tlasCount, 0u);
+    EXPECT_EQ(cleared.totalMemoryBytes, 0u);
     queries.Destroy();
 }
 

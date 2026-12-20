@@ -241,6 +241,128 @@ TEST_P(AsyncUploadTest, FrameSubmissionKeepsUploadWaitAndOrdersLaterTransfer)
     device->DestroyBuffer(output);
 }
 
+TEST_P(AsyncUploadTest, StreamingBufferBatchIsAtomicAndRetiresTogether)
+{
+    StagingBufferManager            manager(*device, 64, 64);
+    StagingUploadQueue              queue(device, &manager, 16);
+    TestBuffer*                     first  = Buffer(16);
+    TestBuffer*                     second = Buffer(16);
+    std::array<uint8_t, 16>         payload{5, 1, 7, 4, 2, 8, 1, 6, 6, 5, 2, 8, 1, 4, 2, 3};
+    StagingUploadQueue::BufferWrite batch[] = {{first, 4, 8, payload.data()}, {second, 12, 8, payload.data() + 8}};
+    EXPECT_FALSE(queue.TryEnqueueStreamingBuffers(batch));
+    EXPECT_FALSE(queue.HasPending());
+    EXPECT_EQ(queue.GetStagedBytes(), 0u);
+    batch[1].offset = 0;
+    ASSERT_TRUE(queue.TryEnqueueStreamingBuffers(batch));
+    EXPECT_EQ(queue.GetPendingBytes(), 16u);
+    EXPECT_FALSE(queue.TryEnqueueStreamingBuffers(batch));
+    EXPECT_EQ(queue.GetStagedBytes(), 16u);
+    ASSERT_TRUE(queue.Flush());
+    device->FlushRHIThread();
+    EXPECT_TRUE(std::equal(payload.begin(), payload.begin() + 8, first->bytes.begin() + 4));
+    EXPECT_TRUE(std::equal(payload.begin() + 8, payload.end(), second->bytes.begin()));
+    EXPECT_FALSE(queue.TryEnqueueStreamingBuffers(batch));
+    EXPECT_EQ(queue.GetStreamingStatistics().waitCalls, 0u);
+    ASSERT_TRUE(device->GetRHI().WaitForCompletion(RHICommandContextType::eTransfer, rhi->submitted[2]));
+    queue.ReclaimResources();
+    EXPECT_TRUE(queue.TryEnqueueStreamingBuffers(batch));
+    queue.Destroy();
+    manager.Destroy();
+    device->DestroyBuffer(first);
+    device->DestroyBuffer(second);
+}
+
+TEST_P(AsyncUploadTest, StreamingTextureAdmissionIsNonblockingBoundedAndReclaimable)
+{
+    StagingBufferManager        manager(*device, 64, 64);
+    StagingUploadQueue          queue(device, &manager, 16);
+    const StagingPoolStatistics initialStreamStats = queue.GetStreamingStatistics();
+    EXPECT_EQ(initialStreamStats.blockCount, 0u);
+    EXPECT_EQ(initialStreamStats.capacityBytes, 0u);
+    RHITexture*                texture = Texture();
+    TestBuffer*                buffer  = Buffer(16);
+    RHIBufferTextureCopyRegion twoByTwo{};
+    twoByTwo.textureSubresources.aspect.SetFlag(RHITextureAspectFlagBits::eColor);
+    twoByTwo.textureSize = {2, 2, 1};
+    RHIBufferTextureCopyRegion oneByOne{};
+    oneByOne.textureSubresources.aspect.SetFlag(RHITextureAspectFlagBits::eColor);
+    oneByOne.textureSize = {1, 1, 1};
+    RHIBufferTextureCopyRegion fourByFour{};
+    fourByFour.textureSubresources.aspect.SetFlag(RHITextureAspectFlagBits::eColor);
+    fourByFour.textureSize = {4, 4, 1};
+    std::array<uint8_t, 16> tilePixels{};
+    tilePixels.fill(0x2A);
+    std::array<uint8_t, 4>  singlePixel{1, 2, 3, 4};
+    std::array<uint8_t, 64> oversizedPixels{};
+    oversizedPixels.fill(0x7F);
+    std::array<uint8_t, 16> bufferBytes{};
+    bufferBytes.fill(0x55);
+    ASSERT_TRUE(queue.TryEnqueueStreamingTexture(texture, MakeVecView(&twoByTwo, 1), tilePixels.size(), tilePixels.data()));
+    EXPECT_EQ(queue.GetPendingBytes(), 16u);
+    EXPECT_EQ(queue.GetStagedBytes(), 16u);
+    const StagingPoolStatistics fullStreamStats = queue.GetStreamingStatistics();
+    EXPECT_EQ(fullStreamStats.blockCount, 1u);
+    EXPECT_EQ(fullStreamStats.capacityBytes, 16u);
+    EXPECT_EQ(fullStreamStats.occupiedBytes, 16u);
+    const uint32_t finalizedBeforeRefusal = rhi->finalizedLists;
+    const uint32_t idleWaitsBeforeRefusal = rhi->deviceIdleWaits;
+
+    // Pressure, oversized, and empty/null/zero requests are rejected without flushing or waiting.
+    EXPECT_FALSE(queue.TryEnqueueStreamingTexture(texture, MakeVecView(&oneByOne, 1), singlePixel.size(), singlePixel.data()));
+    EXPECT_FALSE(
+        queue.TryEnqueueStreamingTexture(texture, MakeVecView(&fourByFour, 1), oversizedPixels.size(), oversizedPixels.data()));
+    EXPECT_FALSE(queue.TryEnqueueStreamingTexture(texture, MakeVecView(&oneByOne, 1), 0, singlePixel.data()));
+    EXPECT_FALSE(queue.TryEnqueueStreamingTexture(texture, MakeVecView(&oneByOne, 1), singlePixel.size(), nullptr));
+    EXPECT_FALSE(queue.TryEnqueueStreamingTexture(texture, {}, singlePixel.size(), singlePixel.data()));
+    EXPECT_EQ(rhi->finalizedLists, finalizedBeforeRefusal);
+    EXPECT_EQ(rhi->deviceIdleWaits, idleWaitsBeforeRefusal);
+    EXPECT_EQ(queue.GetStreamingStatistics().waitCalls, 0u);
+    EXPECT_EQ(queue.GetPendingBytes(), 16u);
+    EXPECT_EQ(queue.GetStagedBytes(), 16u);
+    EXPECT_TRUE(queue.HasPending());
+
+    // Regular staging remains available while the streaming pool is saturated.
+    ASSERT_TRUE(queue.EnqueueBuffer(buffer, 0, bufferBytes.size(), bufferBytes.data()));
+    EXPECT_EQ(queue.GetPendingBytes(), 32u);
+    EXPECT_EQ(queue.GetStagedBytes(), 32u);
+    ASSERT_TRUE(queue.Flush());
+    device->FlushRHIThread();
+    ASSERT_GT(rhi->submitted[2], rhi->completed[2]);
+    EXPECT_TRUE(rhi->submissionWaits.empty());
+    EXPECT_FALSE(queue.HasPending());
+    EXPECT_EQ(queue.GetPendingBytes(), 0u);
+    EXPECT_EQ(rhi->transfer.textureCopies.size(), 1u);
+    EXPECT_TRUE(std::equal(bufferBytes.begin(), bufferBytes.end(), buffer->bytes.begin(), buffer->bytes.end()));
+
+    // Hold back completion: reclaim cannot free the streaming block yet.
+    queue.ReclaimResources();
+    EXPECT_FALSE(queue.TryEnqueueStreamingTexture(texture, MakeVecView(&oneByOne, 1), singlePixel.size(), singlePixel.data()));
+
+    // Advance the fake transfer via the executor so threaded observers see its published serial.
+    EXPECT_TRUE(rhi->submissionWaits.empty());
+    ASSERT_TRUE(device->GetRHI().WaitForCompletion(RHICommandContextType::eTransfer, rhi->submitted[2]));
+    queue.ReclaimResources();
+    EXPECT_EQ(queue.GetStreamingStatistics().occupiedBytes, 0u);
+    ASSERT_TRUE(queue.TryEnqueueStreamingTexture(texture, MakeVecView(&twoByTwo, 1), tilePixels.size(), tilePixels.data()));
+    bufferBytes.fill(0x99);
+    ASSERT_TRUE(queue.EnqueueBuffer(buffer, 0, bufferBytes.size(), bufferBytes.data()));
+    EXPECT_EQ(queue.GetPendingBytes(), 32u);
+
+    // Shutdown flushes both pending uploads and destroys the streaming pool cleanly.
+    queue.Destroy();
+    device->FlushRHIThread();
+    EXPECT_FALSE(queue.HasPending());
+    EXPECT_EQ(queue.GetPendingBytes(), 0u);
+    EXPECT_EQ(rhi->transfer.textureCopies.size(), 2u);
+    EXPECT_TRUE(std::equal(bufferBytes.begin(), bufferBytes.end(), buffer->bytes.begin(), buffer->bytes.end()));
+    const StagingPoolStatistics destroyedStreamStats = queue.GetStreamingStatistics();
+    EXPECT_EQ(destroyedStreamStats.blockCount, 0u);
+    EXPECT_EQ(destroyedStreamStats.capacityBytes, 0u);
+    manager.Destroy();
+    device->DestroyBuffer(buffer);
+    device->DestroyTexture(texture);
+}
+
 INSTANTIATE_TEST_SUITE_P(ExecutionModes,
                          AsyncUploadTest,
                          testing::Values(RHIExecutionMode::eInline, RHIExecutionMode::eThreaded));

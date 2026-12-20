@@ -3,7 +3,7 @@ TEST_P(RayQueryIntegrationTest, NearOriginSurfaceOffsetsRejectSelfHits)
     if (device->GetGPUInfo().rayQuery.IsUsable())
     {
         device->GetShaderProgramManager().StoreProgram(
-            ZEN_NEW() ComputeFileSP(device, "RayOriginCheckSP", "VoxelGI/Calibration/ray_origin_check.comp.spv"));
+            ZEN_NEW() ComputeFileSP(device, "RayOriginCheckSP", "GI/Calibration/ray_origin_check.comp.spv"));
         sg::Scene source;
         source.GetAABB()                    = sg::AABB(Vec3(-1), Vec3(1));
         UniquePtr<sg::Material> material    = MakeUnique<sg::Material>("origin material");
@@ -66,8 +66,8 @@ TEST_P(RayQueryIntegrationTest, NearOriginSurfaceOffsetsRejectSelfHits)
             pass.SetShaderProgramName("RayOriginCheckSP");
             pass.SetQueuePreference(RDGQueuePreference::ePreferAsyncCompute);
             pass.BindStorageBuffer("Results", output, RDGContentGuarantee::eFullWrite);
-            const Vec4 gi[] = {Vec4(0, 0, 0, 1), Vec4(64), Vec4(0), Vec4(0), Vec4(0), Vec4(1, 0, 0, 0)};
-            pass.BindValue("uGISettings", gi, sizeof(gi));
+            const GIUniformData gi{0.0f, 0.0f, 0.0f};
+            pass.BindValue("uGISettings", gi);
             pass.BindValue("uSceneData", scene.GetSceneUniformData(), sizeof(SceneUniformData));
             queries.BindInputs(pass, scene);
             graph.AddComputePass(std::move(pass)).RecordPassCommands([offset](RDGPassCmdEncoder& encoder) {

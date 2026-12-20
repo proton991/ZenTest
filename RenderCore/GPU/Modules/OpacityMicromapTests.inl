@@ -3,7 +3,7 @@ TEST_P(RayQueryIntegrationTest, FourStateMicromapsKeepUnknownCandidateFallbackAn
     if (device->GetGPUInfo().rayQuery.opacityMicromap)
     {
         device->GetShaderProgramManager().StoreProgram(
-            ZEN_NEW() ComputeFileSP(device, "MicromapQueryCheckSP", "VoxelGI/Calibration/ray_query_micromap_check.comp.spv"));
+            ZEN_NEW() ComputeFileSP(device, "MicromapQueryCheckSP", "GI/Calibration/ray_query_micromap_check.comp.spv"));
         RHIFlags<RHIBufferUsageFlagBits> inputUsage;
         inputUsage.SetFlags(RHIBufferUsageFlagBits::eDeviceAddress, RHIBufferUsageFlagBits::eAccelerationStructureInput,
                             RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer);
@@ -100,10 +100,10 @@ TEST_P(RayQueryIntegrationTest, FourStateMicromapsKeepUnknownCandidateFallbackAn
         if (device->GetGPUInfo().rayTracing.IsUsable())
         {
             const HeapVector<ShaderProgram::StageFile> modules = {
-                {RHIShaderStage::eRayGeneration, "VoxelGI/Calibration/micromap_rt_check.rgen.spv"},
-                {RHIShaderStage::eMiss, "VoxelGI/Calibration/scene_rt_check.rmiss.spv"},
-                {RHIShaderStage::eClosestHit, "VoxelGI/Calibration/micromap_rt_check.rchit.spv"},
-                {RHIShaderStage::eAnyHit, "VoxelGI/Calibration/micromap_rt_check.rahit.spv"}};
+                {RHIShaderStage::eRayGeneration, "GI/Calibration/micromap_rt_check.rgen.spv"},
+                {RHIShaderStage::eMiss, "GI/Calibration/scene_rt_check.rmiss.spv"},
+                {RHIShaderStage::eClosestHit, "GI/Calibration/micromap_rt_check.rchit.spv"},
+                {RHIShaderStage::eAnyHit, "GI/Calibration/micromap_rt_check.rahit.spv"}};
             device->GetShaderProgramManager().StoreProgram(ZEN_NEW() RayTracingFileSP(device, "MicromapRTCheckSP", modules));
             RHIBuffer* pipelineOutput = Buffer(8 * sizeof(Vec4), inputUsage, nullptr, RHIBufferAllocateType::eGPU);
             pipelineReadback =
@@ -158,9 +158,9 @@ TEST_P(RayQueryIntegrationTest, BakedMicromapSubdivisionsPreserveCoverageAndRedu
     if (device->GetGPUInfo().rayQuery.opacityMicromap)
     {
         device->GetShaderProgramManager().StoreProgram(
-            ZEN_NEW() ComputeFileSP(device, "MicromapBakeSP", "VoxelGI/opacity_micromap_bake.comp.spv"));
-        device->GetShaderProgramManager().StoreProgram(ZEN_NEW() ComputeFileSP(
-            device, "MicromapBakeQuerySP", "VoxelGI/Calibration/ray_query_micromap_bake_check.comp.spv"));
+            ZEN_NEW() ComputeFileSP(device, "MicromapBakeSP", "GI/opacity_micromap_bake.comp.spv"));
+        device->GetShaderProgramManager().StoreProgram(
+            ZEN_NEW() ComputeFileSP(device, "MicromapBakeQuerySP", "GI/Calibration/ray_query_micromap_bake_check.comp.spv"));
         RHIFlags<RHIBufferUsageFlagBits> inputUsage;
         inputUsage.SetFlags(RHIBufferUsageFlagBits::eDeviceAddress, RHIBufferUsageFlagBits::eAccelerationStructureInput,
                             RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer,

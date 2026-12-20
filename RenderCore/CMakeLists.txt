@@ -24,6 +24,8 @@ add_executable(RenderCoreUnitTest
     Unit/RDGProfilingTests.cpp
     Unit/VoxelResourcePlanningTests.cpp
     Unit/VoxelGISettingsTests.cpp
+    Unit/GeometryStreamingTests.cpp
+    Unit/ResidencyBudgetTests.cpp
 )
 target_include_directories(RenderCoreUnitTest PRIVATE
     "${ZEN_ENGINE_SOURCE_DIR}/ZenCore/Include"
@@ -64,7 +66,7 @@ endif()
 # 2. Compact Shared-Device GPU Execution Suite (Label: gpu, target < 45 s)
 # ------------------------------------------------------------------------------
 set(GPU_READBACK_SHADERS)
-foreach(SHADER scene_gbuffer_readback scene_indirect_readback)
+foreach(SHADER scene_gbuffer_readback scene_indirect_readback scene_bindless_capacity)
     set(OUTPUT "${ZEN_ENGINE_SOURCE_DIR}/Data/SpvShaders/Tests/${SHADER}.comp.spv")
     add_custom_command(OUTPUT "${OUTPUT}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${ZEN_ENGINE_SOURCE_DIR}/Data/SpvShaders/Tests"
@@ -85,6 +87,10 @@ add_executable(RenderCoreGPUTest
 )
 target_include_directories(RenderCoreGPUTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/GPU")
 target_link_libraries(RenderCoreGPUTest PRIVATE ZenCore ZenVulkanTestMain)
+if(ZEN_BUILD_ASSET_TOOLS)
+    target_link_libraries(RenderCoreGPUTest PRIVATE ZenAsset::Processor)
+    target_compile_definitions(RenderCoreGPUTest PRIVATE ZEN_TEST_WORLD_ASSETS=1)
+endif()
 add_dependencies(RenderCoreGPUTest SpvShaders RenderCoreGPUTestShaders)
 add_test(NAME RenderCoreGPUTest COMMAND RenderCoreGPUTest)
 set_tests_properties(RenderCoreGPUTest PROPERTIES LABELS "gpu;vulkan" TIMEOUT 180)
@@ -122,7 +128,6 @@ set_tests_properties(AssetUploadGPUTest PROPERTIES LABELS "gpu;vulkan" TIMEOUT 1
 add_executable(PresentationAndBindlessGPUTest
     GPU/Presentation/VulkanPresentationReviewTests.cpp
     GPU/Presentation/RHIWindowThreadingTests.cpp
-    GPU/Presentation/VulkanPipelineIntegrationTests.cpp
     GPU/Presentation/BindlessSceneCapacityIntegrationTests.cpp
 )
 target_include_directories(PresentationAndBindlessGPUTest PRIVATE
@@ -135,6 +140,6 @@ target_link_libraries(PresentationAndBindlessGPUTest PRIVATE
     ZenRHI::TestSupport
     ZenWindowBackendInternal
 )
-add_dependencies(PresentationAndBindlessGPUTest SpvShaders)
+add_dependencies(PresentationAndBindlessGPUTest SpvShaders RenderCoreGPUTestShaders)
 add_test(NAME PresentationAndBindlessGPUTest COMMAND PresentationAndBindlessGPUTest)
 set_tests_properties(PresentationAndBindlessGPUTest PROPERTIES LABELS "gpu;vulkan" TIMEOUT 180)

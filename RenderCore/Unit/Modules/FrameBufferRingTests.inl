@@ -74,6 +74,25 @@ TEST_P(FrameBufferRingTest, StableSlotsPreserveSparseEditsAndInvalidateOverwritt
     EXPECT_FALSE(ring.ContainsGeneration(buffers[0], generations[0]));
 }
 
+TEST_P(FrameBufferRingTest, ReservedIndexBufferStagesOnlyThePrefixAndAcceptsLaterRanges)
+{
+    FrameBufferRing               ring(true);
+    const std::array<uint32_t, 3> coarse{4, 5, 6};
+    const uint64_t                bytes = device->GetStagedUploadBytes();
+    ASSERT_TRUE(ring.Update(*device, coarse.data(), sizeof(coarse), "index_pages", false, nullptr, 128));
+    TestBuffer* current = static_cast<TestBuffer*>(ring.GetBuffer());
+    ASSERT_GE(current->GetRequiredSize(), 128u);
+    EXPECT_EQ(device->GetStagedUploadBytes() - bytes, sizeof(coarse));
+    const std::array<uint32_t, 3> fine{20, 21, 22};
+    ASSERT_TRUE(device->UpdateBuffer(current, sizeof(fine), reinterpret_cast<const uint8_t*>(fine.data()), 116));
+    FlushUploads();
+    EXPECT_EQ(rhi->transfer.clearOffset, sizeof(coarse));
+    EXPECT_EQ(rhi->transfer.clearSize, current->GetRequiredSize() - sizeof(coarse));
+    EXPECT_EQ(std::memcmp(current->bytes.data(), coarse.data(), sizeof(coarse)), 0);
+    EXPECT_EQ(std::memcmp(current->bytes.data() + 116, fine.data(), sizeof(fine)), 0);
+    ring.Destroy(*device);
+}
+
 TEST_P(FrameBufferRingTest, GrowthFailureKeepsOldGenerationAndRetryPublishesCompleteData)
 {
     FrameBufferRing           ring;

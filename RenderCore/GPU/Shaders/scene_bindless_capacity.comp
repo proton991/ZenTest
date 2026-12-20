@@ -1,0 +1,17 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : require
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0) uniform texture2D uTexture2DHeap[];
+layout(set = 0, binding = 2) uniform sampler uSamplerHeap[];
+layout(set = 1, binding = 0, std140) uniform uSlots
+{
+    uvec4 slots;
+};
+layout(set = 1, binding = 1, std430) writeonly buffer Results
+{
+    vec4 color;
+};
+void main()
+{
+    color = texelFetch(sampler2D(uTexture2DHeap[nonuniformEXT(slots.x)], uSamplerHeap[nonuniformEXT(slots.y)]), ivec2(0), 0);
+}

@@ -193,36 +193,16 @@ TEST(RuntimeLaunch, RoundTripFullConfigurationAndWideIds)
     source.processingProfile                            = "desktop";
     source.rendering.algorithm                          = rc::RenderAlgorithm::eVoxelGI;
     source.rendering.normalMaps                         = false;
+    source.rendering.anisotropicFiltering               = true;
+    source.rendering.toneMapping                        = {1.75f, 1.2f, true};
     source.rendering.normalizationCenter                = Vec3(2, 3, 4);
     source.rendering.normalizationScale                 = 0.125f;
-    source.rendering.gi.cone.samples                    = 2;
-    source.rendering.gi.cone.referenceSamples           = 64;
-    source.rendering.gi.cone.referenceTileStride        = 8;
-    source.rendering.gi.cone.pixelResolutionDivisor     = 2;
     source.rendering.gi.cone.restirGI                   = true;
     source.rendering.gi.cone.restirSpatial              = false;
-    source.rendering.gi.cone.restirSpecular             = false;
-    source.rendering.gi.cone.worldRadianceCache         = true;
-    source.rendering.gi.cone.worldCacheFeedback         = false;
-    source.rendering.gi.cone.worldCacheTileSize         = 6;
-    source.rendering.gi.cone.worldCacheHistory          = 16;
-    source.rendering.gi.cone.worldCacheUnusedFrames     = 64;
-    source.rendering.gi.cone.worldCacheBudgetMiB        = 384;
-    source.rendering.gi.cone.screenProbeGI              = true;
-    source.rendering.gi.cone.higherBounces              = rc::GIHigherBounces::Persistent;
-    source.rendering.gi.cone.anchoredProbeHistoryFrames = 1u;
-    source.rendering.gi.cone.skyGuideHistory            = true;
-    source.rendering.gi.cone.diffuseProbeHistory        = true;
-    source.rendering.gi.cone.roughReflectionHistory     = true;
-    source.rendering.gi.cone.roughReflectionSpatial     = true;
-    source.rendering.gi.cone.perPixelSamples            = 2;
+    source.rendering.gi.cone.perPixelSamples            = 0.25f;
     source.rendering.gi.cone.reblurSettings             = {41, 12, 8.5f, 7.0f, 20.25f, false};
-    source.rendering.gi.cone.worldCacheReuse            = true;
-    source.rendering.gi.cone.outputHistory              = true;
-    source.rendering.gi.cone.fastProbeGather            = true;
     source.rendering.gi.cone.sampleLocalLights          = true;
     source.rendering.gi.cone.rayProvider                = rc::VoxelGISettings::RayProvider::Hardware;
-    source.rendering.gi.reflectanceBudgetBytes          = 4294967296ull;
     source.rendering.gi.cone.indirectIntensity          = 0.25f;
     source.rendering.transparency                       = {rc::TransparencyCoreMode::eForce, .97f};
     source.rendering.cameraLight.position               = Vec3(1, 2, 3);
@@ -248,6 +228,8 @@ TEST(RuntimeLaunch, RoundTripFullConfigurationAndWideIds)
     ASSERT_TRUE(DecodeRuntimeLaunchSettings(json, loaded, error)) << error;
     EXPECT_EQ(loaded.sourcePath, source.sourcePath);
     EXPECT_FALSE(loaded.rendering.normalMaps);
+    EXPECT_TRUE(loaded.rendering.anisotropicFiltering);
+    EXPECT_EQ(loaded.rendering.toneMapping, source.rendering.toneMapping);
     EXPECT_EQ(loaded.rendering.gi, source.rendering.gi);
     EXPECT_EQ(loaded.rendering.transparency, source.rendering.transparency);
     EXPECT_EQ(loaded.rendering.lights[0].id, 9007199254740993ull);
@@ -265,11 +247,10 @@ TEST(RuntimeLaunch, RoundTripFullConfigurationAndWideIds)
     std::string encodedAgain;
     ASSERT_TRUE(EncodeRuntimeLaunchSettings(loaded, encodedAgain, error)) << error;
     EXPECT_EQ(encodedAgain, json);
-    rc::SetGIMethod(source.rendering.gi.cone, rc::GIMethod::PixelGather);
     ASSERT_TRUE(EncodeRuntimeLaunchSettings(source, json, error)) << error;
     ASSERT_TRUE(DecodeRuntimeLaunchSettings(json, loaded, error)) << error;
     EXPECT_EQ(loaded.rendering.gi, source.rendering.gi);
-    EXPECT_EQ(rc::GetGIMethod(loaded.rendering.gi.cone), rc::GIMethod::PixelGather);
+    EXPECT_EQ(rc::GetGIMethod(loaded.rendering.gi.cone), rc::GIMethod::PerPixelDiffuse);
 }
 
 TEST(RuntimeLaunch, OlderSetupsDefaultToFullscreenAndRejectInvalidFullscreenFields)
@@ -293,45 +274,24 @@ TEST(RuntimeLaunch, OlderSetupsDefaultToFullscreenAndRejectInvalidFullscreenFiel
     EXPECT_FALSE(loaded.run.fullscreen);
 }
 
-TEST(RuntimeLaunch, OlderSetupsKeepWorldCacheFeedbackEnabled)
+TEST(RuntimeLaunch, OlderSetupsMigrateIntegerRayCounts)
 {
     std::string json;
     std::string error;
     ASSERT_TRUE(EncodeRuntimeLaunchSettings(Fixture(), json, error));
-    const std::string field    = "\"worldCacheFeedback\":true,";
-    const size_t      position = json.find(field);
-    ASSERT_NE(position, std::string::npos);
-    json.erase(position, field.size());
-    RuntimeLaunchSettings loaded;
-    ASSERT_TRUE(DecodeRuntimeLaunchSettings(json, loaded, error)) << error;
-    EXPECT_TRUE(loaded.rendering.gi.cone.worldCacheFeedback);
-}
-
-// Old setups that omit the retired probe window must load as current-frame probes.
-TEST(RuntimeLaunch, OlderSetupsDefaultProbeHistoryFrames)
-{
-    std::string json;
-    std::string error;
-    ASSERT_TRUE(EncodeRuntimeLaunchSettings(Fixture(), json, error));
-    const std::string field    = "\"anchoredProbeHistoryFrames\":1,";
-    const size_t      position = json.find(field);
-    ASSERT_NE(position, std::string::npos);
-    json.erase(position, field.size());
-    const std::string fastField    = "\"fastProbeGather\":false,";
-    const size_t      fastPosition = json.find(fastField);
-    ASSERT_NE(fastPosition, std::string::npos);
-    json.erase(fastPosition, fastField.size());
     const std::string sampleField    = "\"sampleLocalLights\":false,";
     const size_t      samplePosition = json.find(sampleField);
     ASSERT_NE(samplePosition, std::string::npos);
     json.erase(samplePosition, sampleField.size());
+    const std::string rateField = "\"perPixelSamples\":";
+    const size_t      rate      = json.find(rateField);
+    ASSERT_NE(rate, std::string::npos);
+    const size_t start = rate + rateField.size();
+    json.replace(start, json.find(',', start) - start, "1024");
     RuntimeLaunchSettings loaded;
-    loaded.rendering.gi.cone.fastProbeGather            = true;
-    loaded.rendering.gi.cone.sampleLocalLights          = true;
-    loaded.rendering.gi.cone.anchoredProbeHistoryFrames = 32u;
+    loaded.rendering.gi.cone.sampleLocalLights = true;
     ASSERT_TRUE(DecodeRuntimeLaunchSettings(json, loaded, error)) << error;
-    EXPECT_EQ(loaded.rendering.gi.cone.anchoredProbeHistoryFrames, 1u);
-    EXPECT_FALSE(loaded.rendering.gi.cone.fastProbeGather);
+    EXPECT_EQ(loaded.rendering.gi.cone.perPixelSamples, 1.0f);
     EXPECT_FALSE(loaded.rendering.gi.cone.sampleLocalLights);
 }
 
@@ -342,7 +302,7 @@ TEST(RuntimeLaunch, OlderSetupsWithRemovedGIFieldsLoad)
     std::string error;
     ASSERT_TRUE(EncodeRuntimeLaunchSettings(Fixture(), json, error));
     const std::string canonical = json;
-    const std::string field     = "\"worldCacheFeedback\":true,";
+    const std::string field     = "\"perPixelSamples\":";
     const size_t      position  = json.find(field);
     ASSERT_NE(position, std::string::npos);
     json.insert(position, "\"radianceCache\":true,\"probePlacement\":1,\"probeNearField\":3,\"probeAdaptive\":0,"
@@ -441,6 +401,13 @@ TEST(RuntimeLaunch, RejectsNonFiniteAndInvalidRangesBeforeWriting)
     settings.rendering.environment.intensity = std::numeric_limits<float>::quiet_NaN();
     EXPECT_FALSE(EncodeRuntimeLaunchSettings(settings, json, error));
     EXPECT_EQ(json, "unchanged");
+    settings                                  = Fixture();
+    settings.rendering.toneMapping.exposureEV = std::numeric_limits<float>::infinity();
+    EXPECT_FALSE(EncodeRuntimeLaunchSettings(settings, json, error));
+    settings.rendering.toneMapping.exposureEV = -rc::ToneMappingSettings::MaxExposureEV - 1.0f;
+    EXPECT_FALSE(EncodeRuntimeLaunchSettings(settings, json, error));
+    settings.rendering.toneMapping = {0.0f, 0.0f};
+    EXPECT_FALSE(EncodeRuntimeLaunchSettings(settings, json, error));
     settings            = Fixture();
     settings.camera.eye = settings.camera.target;
     EXPECT_FALSE(EncodeRuntimeLaunchSettings(settings, json, error));

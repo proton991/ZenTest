@@ -52,17 +52,17 @@ void RegisterRayQueryCheckPrograms(RenderDevice* device)
     if (device->GetGPUInfo().rayQuery.IsUsable())
     {
         device->GetShaderProgramManager().StoreProgram(
-            ZEN_NEW() ComputeFileSP(device, "RayQueryCheckSP", "VoxelGI/Calibration/ray_query_check.comp.spv"));
+            ZEN_NEW() ComputeFileSP(device, "RayQueryCheckSP", "GI/Calibration/ray_query_check.comp.spv"));
         device->GetShaderProgramManager().StoreProgram(
-            ZEN_NEW() ComputeFileSP(device, "SceneRayQueryCheckSP", "VoxelGI/Calibration/scene_ray_query_check.comp.spv"));
+            ZEN_NEW() ComputeFileSP(device, "SceneRayQueryCheckSP", "GI/Calibration/scene_ray_query_check.comp.spv"));
     }
     if (device->GetGPUInfo().rayTracing.IsUsable())
     {
         const HeapVector<ShaderProgram::StageFile> modules = {
-            {RHIShaderStage::eRayGeneration, "VoxelGI/Calibration/scene_rt_check.rgen.spv"},
-            {RHIShaderStage::eMiss, "VoxelGI/Calibration/scene_rt_check.rmiss.spv"},
-            {RHIShaderStage::eClosestHit, "VoxelGI/Calibration/scene_rt_check.rchit.spv"},
-            {RHIShaderStage::eAnyHit, "VoxelGI/Calibration/scene_rt_check.rahit.spv"}};
+            {RHIShaderStage::eRayGeneration, "GI/Calibration/scene_rt_check.rgen.spv"},
+            {RHIShaderStage::eMiss, "GI/Calibration/scene_rt_check.rmiss.spv"},
+            {RHIShaderStage::eClosestHit, "GI/Calibration/scene_rt_check.rchit.spv"},
+            {RHIShaderStage::eAnyHit, "GI/Calibration/scene_rt_check.rahit.spv"}};
         device->GetShaderProgramManager().StoreProgram(ZEN_NEW() RayTracingFileSP(device, "SceneRTCheckSP", modules));
         device->GetShaderProgramManager().StoreProgram(ZEN_NEW()
                                                            RayTracingFileSP(device, "SceneRTPlainCheckSP", modules, false));
@@ -314,8 +314,8 @@ void RayQueryIntegrationTest::CheckSceneHits(RenderScene&   scene,
     }
     else
     {
-        const Vec4 gi[] = {Vec4(0, 0, 0, 1), Vec4(64), Vec4(0), Vec4(0), Vec4(0), Vec4(1, 0, 0, 0)};
-        pass.BindValue("uGISettings", gi, sizeof(gi));
+        const GIUniformData gi{0.0f, 0.0f, 0.0f};
+        pass.BindValue("uGISettings", gi);
         pass.BindValue("uSceneData", scene.GetSceneUniformData(), sizeof(SceneUniformData));
         queries.BindInputs(pass, scene);
     }
@@ -370,8 +370,8 @@ RHIBuffer* RayQueryIntegrationTest::RecordScenePipelineCheck(RenderGraph&   grap
                                   {RHIRayTracingShaderGroupType::eMiss, 1},
                                   {RHIRayTracingShaderGroupType::eHit, kUnusedRayTracingShader, 2, 3}});
             pass.BindStorageBuffer("Results", output, RDGContentGuarantee::eFullWrite);
-            const Vec4 gi[] = {Vec4(0, 0, 0, 1), Vec4(64), Vec4(0), Vec4(0), Vec4(0), Vec4(1, 0, 0, 0)};
-            pass.BindValue("uGISettings", gi, sizeof(gi));
+            const GIUniformData gi{0.0f, 0.0f, 0.0f};
+            pass.BindValue("uGISettings", gi);
             pass.BindValue("uSceneData", scene.GetSceneUniformData(), sizeof(SceneUniformData));
             queries.BindInputs(pass, scene);
             RHIBuffer* arguments = nullptr;
