@@ -285,6 +285,58 @@ TEST_P(RasterComputeGPUTest, OpaqueCorePreservesBlendPixelsAndTracksEligibility)
         }
         device->NextFrame();
     }
+    // The same physical target can host different logical views. Interleave two
+    // histories over the alpha fringe, including a precache between real samples.
+    HeapVector<uint32_t> samples[2];
+    renderer.SetTemporalAAEnabled(true);
+    for (uint32_t frame = 0; frame < 6; ++frame)
+    {
+        RenderView current = view;
+        current.historyId  = frame % 2;
+        if (frame == 2)
+        {
+            ASSERT_TRUE(server.PrecacheSceneView(current));
+        }
+        if (frame == 4)
+        {
+            // Pan without rotating. The opaque core moves left by eight pixels,
+            // but the newly uncovered background has zero screen velocity.
+            const Vec3 eye(.24f, 0, 0);
+            fixture.camera.SetPose(eye, eye + Vec3(0, 0, -1));
+        }
+        if (frame == 5)
+        {
+            fixture.camera.SetPose(Vec3(0), Vec3(0, 0, -1));
+            renderer.SetTemporalAAEnabled(false);
+        }
+        ASSERT_EQ(server.DispatchRenderWorkloads(current), RenderFrameResult::eSubmitted);
+        EXPECT_EQ(renderer.WasTemporalAAResolved(), frame != 5);
+        device->WaitForPreviousFrames();
+        ReadForwardBlendPixels(*device, color, packed, readback);
+        ASSERT_FALSE(HasFatalFailure());
+        const HeapVector<uint32_t> pixels = ReadStaticBuffer<uint32_t>(readback);
+        ASSERT_EQ(pixels.size(), reference.size());
+        if (frame == 4)
+        {
+            constexpr size_t revealed = 68 * 96 + 68;
+            EXPECT_NE(samples[1][revealed], samples[1][0]);
+            EXPECT_EQ(pixels[revealed], pixels[0]);
+        }
+        else if (frame == 5)
+        {
+            EXPECT_TRUE(std::equal(pixels.begin(), pixels.end(), reference.begin()));
+        }
+        else if (current.historyId == 0)
+        {
+            samples[frame / 2] = pixels;
+        }
+        else
+        {
+            EXPECT_TRUE(std::equal(pixels.begin(), pixels.end(), samples[frame / 2].begin()));
+        }
+        device->NextFrame();
+    }
+    EXPECT_FALSE(std::equal(samples[0].begin(), samples[0].end(), samples[1].begin()));
     material.bcTexIndex = -1;
     ASSERT_TRUE(fixture.scene->UpdateMaterial(0, material));
     ASSERT_TRUE(fixture.scene->CommitGeometryUpdates());

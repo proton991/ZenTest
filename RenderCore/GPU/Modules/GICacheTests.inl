@@ -13,11 +13,12 @@ TEST_P(RayQueryIntegrationTest, WorldCacheDirectionalSamplesInheritResolveAndExp
                 device, checkName, fmt::format("VoxelGI/Calibration/world_cache_check{}.comp.spv", bits).c_str()));
             RHIFlags<RHIBufferUsageFlagBits> storage;
             storage.SetFlags(RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer);
-            // Six indirect, six direct, the pixel seed, and its observed shading normal.
-            const uint32_t       sizes[] = {16 * 8, 16 * 14 * WorldCacheAccumulationBytes, 16 * 14 * WorldCacheResolvedBytes,
+            // The same small table exercises the two layouts, changing stride only after expiry.
+            constexpr uint32_t   records = 16u * ZEN_WORLD_HIGHER_RECORDS;
+            const uint32_t       sizes[] = {16 * 8, records * WorldCacheAccumulationBytes, records * WorldCacheResolvedBytes,
                                             16 * WorldCacheCellBytes, WorldCacheLightingBytes};
-            const char*    names[] = {"GICacheKeys", "GICacheAccumulation", "GICacheResolved", "WorldCacheCells",
-                                      "WorldCacheLighting"};
+            const char*          names[] = {"GICacheKeys", "GICacheAccumulation", "GICacheResolved", "WorldCacheCells",
+                                            "WorldCacheLighting"};
             HeapVector<uint32_t> zero(*std::max_element(std::begin(sizes), std::end(sizes)) / sizeof(uint32_t), 0u);
             RHIBuffer*           cache[5]{};
             for (uint32_t index = 0; index < std::size(cache); ++index)
@@ -27,19 +28,30 @@ TEST_P(RayQueryIntegrationTest, WorldCacheDirectionalSamplesInheritResolveAndExp
             constexpr uint32_t bytes  = 8 * sizeof(Vec4);
             RHIBuffer*         output = Buffer(bytes, storage, zero.data());
             RHIBuffer*         readback =
-                Buffer(2u * bytes, RHIFlags<RHIBufferUsageFlagBits>(RHIBufferUsageFlagBits::eTransferDstBuffer), nullptr,
+                Buffer(5u * bytes, RHIFlags<RHIBufferUsageFlagBits>(RHIBufferUsageFlagBits::eTransferDstBuffer), nullptr,
                        RHIBufferAllocateType::eCPURead);
             GICacheUniformData uniform;
             uniform.limits     = glm::uvec4(16, 16, 240, 0);
             uniform.grid       = Vec4(1, 1, 1, 0);
             RenderGraph& graph = *device->GetCurrentFrameRDG();
             ASSERT_TRUE(graph.Begin());
-            for (uint32_t step = 0; step < 5; ++step)
+            // Buffer() mapped and zeroed these on the host before graph recording.
+            for (RHIBuffer* buffer : cache)
             {
-                const bool          check = step % 2u == 0u;
+                graph.GetResourceManager()->ImportBuffer(buffer, RDGImportContents::eDefined);
+            }
+            graph.GetResourceManager()->ImportBuffer(output, RDGImportContents::eDefined);
+            constexpr uint32_t frames[]     = {1, 1, 2, 241, 241, 1, 1, 2, 2, 3, 242, 242};
+            uint32_t           outputOffset = 0;
+            for (uint32_t step = 0; step < std::size(frames); ++step)
+            {
+                const bool          higher    = step >= 5;
+                const uint32_t      operation = higher ? step - 5 : step;
+                const bool          check     = operation % 2u == 0u;
                 WorldCacheFrameData world;
-                world.lightCount.y = 14u;
-                world.schedule.x   = step < 2 ? 1u : step == 2 ? 2u : 241u;
+                world.lightCount.y = higher ? ZEN_WORLD_HIGHER_RECORDS : 14u;
+                world.schedule.x   = frames[step];
+                world.schedule.w   = higher ? 4u | ZEN_WORLD_PATH_SAMPLING : 0u;
                 RDGComputePassDesc pass;
                 pass.SetShaderProgramName(check ? checkName : resolveName);
                 pass.BindValue("uGICacheData", uniform);
@@ -52,17 +64,17 @@ TEST_P(RayQueryIntegrationTest, WorldCacheDirectionalSamplesInheritResolveAndExp
                 {
                     pass.BindStorageBuffer("Results", output);
                 }
-                graph.AddComputePass(std::move(pass)).RecordPassCommands([step, check](RDGPassCmdEncoder& encoder) {
+                graph.AddComputePass(std::move(pass)).RecordPassCommands([operation, check](RDGPassCmdEncoder& encoder) {
                     if (check)
                     {
-                        encoder.SetPushConstants(step);
+                        encoder.SetPushConstants(operation);
                     }
                     encoder.Dispatch(1, 1, 1);
                 });
-                if (check && step >= 2u)
+                if (check && operation >= 2u)
                 {
-                    graph.AddTransferPass("ReadWorldCacheChecks")
-                        .CopyBuffer(output, readback, {0, (step / 2u - 1u) * bytes, bytes});
+                    graph.AddTransferPass("ReadWorldCacheChecks").CopyBuffer(output, readback, {0, outputOffset, bytes});
+                    outputOffset += bytes;
                 }
             }
             ASSERT_TRUE(graph.End()) << graph.GetResult().message;
@@ -88,6 +100,16 @@ TEST_P(RayQueryIntegrationTest, WorldCacheDirectionalSamplesInheritResolveAndExp
             // Two matching observations give a fractional prior. Perpendicular shading gets no seed.
             EXPECT_NEAR(captured[6].x, 2.0f / 32.0f, .001f);
             EXPECT_EQ(captured[6].y, 0.0f);
+            // Only red came from another surface. Green sky, blue lamps and
+            // the auxiliary compact sky must never enter the higher bounce.
+            EXPECT_NEAR(captured[16].x, 1.0f, .002f);
+            EXPECT_EQ(Vec3(captured[16].y, captured[16].z, captured[16].w), Vec3(0, 0, 1));
+            EXPECT_EQ(captured[17], Vec4(0)) << "Mixed planes, wrong orientation and seed reads must fail";
+            EXPECT_NEAR(captured[18].y, 1.0f, .002f);
+            EXPECT_EQ(captured[19].x, 0.f);
+            EXPECT_NEAR(captured[24].x, 5.0f / 3.0f, .003f);
+            EXPECT_NEAR(captured[27].y, 2.f, .001f) << "Singleton geometry must not enter the next peak";
+            EXPECT_EQ(captured[32], Vec4(0)) << "An expired cell may not supply light";
             readback->Unmap();
         }
     }
@@ -146,7 +168,9 @@ TEST_P(RayQueryIntegrationTest, NativeProbesRecoverLightingWithoutCPURevisionHin
         settings.cone.rayTracingPipeline = true;
         settings.cone.screenProbeGI      = true;
         settings.cone.worldCacheFeedback = true;
+        settings.cone.worldCacheReuse    = true;
         settings.cone.nativeShadowReuse  = true;
+        SetGIDenoiser(settings.cone, GIDenoiser::Spatiotemporal);
         ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
         const RenderView view{color, depth, side, side};
         double           means[7]{};
@@ -179,6 +203,29 @@ TEST_P(RayQueryIntegrationTest, NativeProbesRecoverLightingWithoutCPURevisionHin
                 device->WaitForPreviousFrames();
                 device->NextFrame();
                 ASSERT_TRUE(renderer.GetHybridGI()->WasCaptureRecorded());
+                if (phase == 3 && (frame == 63 || frame == 64))
+                {
+                    // The last pan step should reuse matched probes. On the first
+                    // stationary step the pixel filter owns the full footprint.
+                    const Vec4* values = reinterpret_cast<const Vec4*>(readback->Map());
+                    ASSERT_NE(values, nullptr);
+                    float maxProbeAge = 0.0f;
+                    for (uint32_t pixel = 0; pixel < pixels; ++pixel)
+                    {
+                        const float age = values[pixel * ZEN_HYBRID_CAPTURE_COMPONENTS + 7u].y;
+                        maxProbeAge     = std::max(maxProbeAge, age);
+                    }
+                    readback->Unmap();
+                    if (frame == 63)
+                    {
+                        EXPECT_GT(maxProbeAge, 1.0f);
+                        EXPECT_LE(maxProbeAge, float(renderer.GetHybridGI()->GetRecordedSettings().anchoredProbeHistoryFrames));
+                    }
+                    else
+                    {
+                        EXPECT_EQ(maxProbeAge, 1.0f);
+                    }
+                }
                 const uint32_t cacheStart = phase == 3 || phase == 4 ? 128u : 64u;
                 if (frame >= cacheStart && frame < cacheStart + 16u)
                 {
@@ -327,6 +374,8 @@ TEST_P(RayQueryIntegrationTest, NativeProbesRecoverLightingWithoutCPURevisionHin
         HeapVector<Vec3> settledSky(pixels);
         double           skyEnergy = 0.0;
         double           skyChange = 0.0;
+        double           motionChange = 0.0;
+        double           rawChange    = 0.0;
         for (uint32_t frame = 0; frame <= 128; ++frame)
         {
             if (frame == 128)
@@ -334,24 +383,43 @@ TEST_P(RayQueryIntegrationTest, NativeProbesRecoverLightingWithoutCPURevisionHin
                 settings.cone.indirectIntensity = 1.0f;
                 ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
             }
+            else if (frame == 126)
+            {
+                // Cross the moving-camera path without materially changing the visible surfaces.
+                const Vec3 offset(1e-6f, 0, 0);
+                fixture.camera.SetPose(Vec3(0, 0, -.1f) + offset, Vec3(.08f, 0, -1.1f) + offset);
+            }
             ASSERT_EQ(server.DispatchRenderWorkloads(view), RenderFrameResult::eSubmitted);
             device->WaitForPreviousFrames();
             device->NextFrame();
-            if (frame >= 127)
+            if (frame == 126)
+            {
+                EXPECT_EQ(renderer.GetHybridGI()->GetStationaryReceiverFrames(), 0u);
+            }
+            if (frame >= 125)
             {
                 const Vec4* samples = reinterpret_cast<const Vec4*>(readback->Map());
                 ASSERT_NE(samples, nullptr);
                 for (uint32_t pixel = 0; pixel < pixels; ++pixel)
                 {
                     const Vec3 sky(samples[pixel * ZEN_HYBRID_CAPTURE_COMPONENTS + 1]);
-                    if (frame == 127)
+                    if (frame == 125 || frame == 127)
                     {
-                        settledSky[pixel]  = sky;
-                        skyEnergy         += glm::length(sky);
+                        settledSky[pixel] = sky;
+                        if (frame == 127)
+                        {
+                            skyEnergy += glm::length(sky);
+                        }
+                    }
+                    else if (frame == 128)
+                    {
+                        skyChange += glm::length(sky - settledSky[pixel]);
                     }
                     else
                     {
-                        skyChange += glm::length(sky - settledSky[pixel]);
+                        const Vec3 raw(samples[pixel * ZEN_HYBRID_CAPTURE_COMPONENTS]);
+                        motionChange += glm::length(sky - settledSky[pixel]);
+                        rawChange    += glm::length(raw - settledSky[pixel]);
                     }
                 }
                 readback->Unmap();
@@ -361,6 +429,11 @@ TEST_P(RayQueryIntegrationTest, NativeProbesRecoverLightingWithoutCPURevisionHin
         const double relativeSkyChange = skyChange / skyEnergy;
         RecordProperty("relative_sky_change", std::to_string(relativeSkyChange));
         EXPECT_LT(relativeSkyChange, 0.05);
+        ASSERT_GT(rawChange, 0.0);
+        RecordProperty("subpixel_sky_update", std::to_string(motionChange / rawChange));
+        // A subpixel step after a long hold should retain more than 40 effective
+        // observations instead of falling back to the 24-frame moving window.
+        EXPECT_LT(motionChange / rawChange, 1.0 / 40.0);
         renderer.SetHybridCapture(nullptr, nullptr);
     }
 }

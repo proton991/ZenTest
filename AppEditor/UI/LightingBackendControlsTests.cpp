@@ -75,21 +75,30 @@ protected:
 
     std::string Draw(rc::VoxelGIRuntimeSettings&       settings,
                      bool                              hardwareReady,
-                     const char*                       reason    = "ray queries unsupported",
-                     const rc::VoxelGIRuntimeSettings* effective = nullptr)
+                     const char*                       reason              = "ray queries unsupported",
+                     const rc::VoxelGIRuntimeSettings* effective           = nullptr,
+                     bool                              temporalAA          = false,
+                     const char*                       activate            = nullptr,
+                     bool                              showLegacyDenoisers = true)
     {
         GIControlsContext controls;
+        controls.temporalAA         = temporalAA;
+        controls.showLegacyDenoisers = showLegacyDenoisers;
         controls.effective          = effective;
         controls.hardwareReady      = hardwareReady;
         controls.reason             = reason;
         controls.rayQueries         = true;
         controls.rayTracingPipeline = true;
+        if (activate)
+        {
+            ImGui::ActivateItemByID(ImGui::FindWindowByName("GI tracing test")->GetID(activate));
+        }
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImVec2(900, 1400));
         ImGui::Begin("GI tracing test");
         ImGui::LogToBuffer();
-        EXPECT_FALSE(DrawGIControls(settings, controls));
+        EXPECT_EQ(DrawGIControls(settings, controls), activate != nullptr);
         const std::string text = ImGui::GetCurrentContext()->LogBuffer.c_str();
         ImGui::LogFinish();
         ImGui::End();
@@ -171,13 +180,16 @@ TEST_F(LightingBackendControlsTest, ScreenProbesOnlyShowTheirActiveControls)
     rc::SetGIMethod(settings, rc::GIMethod::PixelReSTIR);
     std::string text = Draw(settings, true);
     EXPECT_NE(text.find("Reuse neighbors"), std::string::npos);
-    EXPECT_NE(text.find("Pixel denoiser"), std::string::npos);
+    EXPECT_NE(text.find("[ ] Temporal GI filter"), std::string::npos);
+    EXPECT_NE(text.find("[ ] Sky guide history"), std::string::npos);
+    EXPECT_NE(text.find("[ ] ReSTIR reservoir history"), std::string::npos);
+    EXPECT_NE(text.find("[ ] GI output history"), std::string::npos);
     EXPECT_EQ(text.find("Probe history frames"), std::string::npos);
     rc::SetGIMethod(settings, rc::GIMethod::ScreenProbes);
     text = Draw(settings, true);
     EXPECT_NE(text.find("Full-resolution probe gather"), std::string::npos);
-    EXPECT_NE(text.find("Probe history frames"), std::string::npos);
-    EXPECT_NE(text.find("Probe filter"), std::string::npos);
+    EXPECT_EQ(text.find("Probe history frames"), std::string::npos);
+    EXPECT_NE(text.find("Spatial GI filter"), std::string::npos);
     EXPECT_EQ(text.find("GI resolution"), std::string::npos);
     EXPECT_EQ(text.find("Spatial reuse"), std::string::npos);
     EXPECT_EQ(text.find("Reuse neighbors"), std::string::npos);
@@ -202,19 +214,76 @@ TEST_F(LightingBackendControlsTest, UnavailableMethodsNameTheirRequirement)
     EXPECT_NE(text.find("ReSTIR reuse needs hardware RT"), std::string::npos);
 }
 
-TEST_F(LightingBackendControlsTest, DenoiserListsItsModeAndWarnsWhenReduced)
+TEST_F(LightingBackendControlsTest, HistorySwitchesOnlyChangeTheirOwnStage)
 {
-    rc::VoxelGISettings settings;
-    rc::SetGITracing(settings, rc::GITracing::RayTracingPipeline);
-    std::string text = Draw(settings, true);
-    EXPECT_NE(text.find("Spatiotemporal"), std::string::npos);
-    EXPECT_NE(text.find("Denoiser details"), std::string::npos);
-    EXPECT_EQ(text.find("Noisier"), std::string::npos);
-    rc::SetGIDenoiser(settings, rc::GIDenoiser::Off);
-    text = Draw(settings, true);
-    EXPECT_NE(text.find("Off"), std::string::npos);
-    EXPECT_NE(text.find("Noisier"), std::string::npos);
-    EXPECT_EQ(text.find("Denoiser details"), std::string::npos);
+    rc::VoxelGIRuntimeSettings settings;
+    rc::SetGITracing(settings.cone, rc::GITracing::RayTracingPipeline);
+    for (rc::GIMethod method : {rc::GIMethod::ScreenProbes, rc::GIMethod::PixelGather})
+    {
+        rc::SetGIMethod(settings.cone, method);
+        rc::SetGIDenoiser(settings.cone, rc::GIDenoiser::Spatiotemporal);
+        settings.cone.worldCacheReuse = true;
+        const bool        probes = method == rc::GIMethod::ScreenProbes;
+        const std::string text   = Draw(settings, true);
+        EXPECT_EQ(text.find("Probe history frames"), std::string::npos);
+        EXPECT_EQ(text.find("Denoiser details") != std::string::npos, !probes);
+        EXPECT_EQ(text.find("Diffuse probe history") != std::string::npos, probes);
+        EXPECT_EQ(text.find("Sky guide history") != std::string::npos, !probes);
+        EXPECT_EQ(text.find("ReSTIR reservoir history") != std::string::npos, !probes);
+        rc::VoxelGIRuntimeSettings expected = settings;
+        const std::string          editor   = Draw(settings, true, "", nullptr, true, nullptr, false);
+        EXPECT_EQ(editor.find("GI filtering and history"), std::string::npos);
+        EXPECT_EQ(editor.find("Denoiser details"), std::string::npos);
+        EXPECT_EQ(settings, expected);
+        Draw(settings, true, "", nullptr, true, probes ? "Diffuse receiver history" : "Temporal GI filter");
+        expected.cone.temporal = false;
+        EXPECT_EQ(settings, expected);
+        Draw(settings, true, "", nullptr, true, probes ? "Rough reflection history" : "ReSTIR reservoir history");
+        if (probes)
+        {
+            expected.cone.roughReflectionHistory = false;
+        }
+        else
+        {
+            expected.cone.restirHistory = false;
+        }
+        EXPECT_EQ(settings, expected);
+        Draw(settings, true, "", nullptr, true, "Spatial GI filter");
+        expected.cone.filter = false;
+        EXPECT_EQ(settings, expected);
+        const std::string mixed = Draw(settings, true);
+        EXPECT_EQ(mixed.find("Denoiser details"), std::string::npos);
+        EXPECT_NE(mixed.find("[x] World cache history"), std::string::npos);
+        EXPECT_NE(mixed.find(probes ? "[x] Glossy reflection history" : "[x] GI output history"), std::string::npos);
+    }
+    rc::SetGIMethod(settings.cone, rc::GIMethod::PerPixelDiffuse);
+    settings.cone.higherBounces = rc::GIHigherBounces::Persistent;
+    settings.cone.atrousPasses  = 0;
+    const std::string diffuse   = Draw(settings, true, "", nullptr, true, nullptr, false);
+    EXPECT_NE(diffuse.find("Samples per pixel"), std::string::npos);
+    EXPECT_NE(diffuse.find("History frames"), std::string::npos);
+    EXPECT_NE(diffuse.find("Higher bounces"), std::string::npos);
+    EXPECT_EQ(diffuse.find("World cache history"), std::string::npos);
+    EXPECT_EQ(diffuse.find("Fast probe gather"), std::string::npos);
+    EXPECT_EQ(diffuse.find("Spatial passes"), std::string::npos);
+    EXPECT_EQ(diffuse.find("Rough reflection spatial filter"), std::string::npos);
+    Draw(settings, true, "", nullptr, true, "Per-pixel history", false);
+    EXPECT_EQ(rc::GetGIDenoiser(settings.cone), rc::GIDenoiser::Temporal);
+#if ZEN_ENABLE_REBLUR
+    Draw(settings, true, "", nullptr, true, "NRD REBLUR", false);
+    EXPECT_EQ(rc::GetGIDenoiser(settings.cone), rc::GIDenoiser::Reblur);
+    EXPECT_FALSE(settings.cone.temporal || settings.cone.filter);
+    const uint32_t zenHistory                  = settings.cone.historyFrames;
+    settings.cone.reblurSettings.historyFrames = 17;
+    Draw(settings, true, "", nullptr, true, "Anti-firefly##REBLUR", false);
+    EXPECT_FALSE(settings.cone.reblurSettings.antiFirefly);
+    Draw(settings, true, "", nullptr, true, "Reset REBLUR settings", false);
+    EXPECT_EQ(settings.cone.reblurSettings, ReblurSettings{});
+    EXPECT_EQ(settings.cone.historyFrames, zenHistory);
+#endif
+    Draw(settings, true, "", nullptr, true, "Off##perPixel", false);
+    EXPECT_EQ(rc::GetGIDenoiser(settings.cone), rc::GIDenoiser::Off);
+    EXPECT_EQ(settings.cone.higherBounces, rc::GIHigherBounces::Persistent);
 }
 
 // The optimal configuration shows what it resolved to on this device, and the matrix of the offered methods and tiers.
@@ -241,6 +310,17 @@ TEST_F(LightingBackendControlsTest, OptimalShowsTheResolvedChoice)
     EXPECT_NE(text.find("Pixel gather"), std::string::npos);
     EXPECT_EQ(text.find("Per-pixel ReSTIR"), std::string::npos);
     EXPECT_EQ(text.find("Ray queries"), std::string::npos);
+    EXPECT_NE(text.find("[ ] Spatial GI filter"), std::string::npos);
+    EXPECT_NE(text.find("[ ] Diffuse probe history"), std::string::npos);
+    EXPECT_NE(text.find("[ ] Specular probe history"), std::string::npos);
+    EXPECT_NE(text.find("[ ] Diffuse receiver history"), std::string::npos);
+    EXPECT_NE(text.find("[ ] Rough reflection history"), std::string::npos);
+    EXPECT_NE(text.find("[ ] Glossy reflection history"), std::string::npos);
+    EXPECT_NE(text.find("[ ] World cache history"), std::string::npos);
+    const std::string combined = Draw(settings, true, "", &effective, true);
+    EXPECT_NE(combined.find("[ ] Spatial GI filter"), std::string::npos);
+    rc::SetGIDenoiser(settings.cone, rc::GIDenoiser::Spatial);
+    EXPECT_NE(Draw(settings, true, "", &effective, true).find("[x] Spatial GI filter"), std::string::npos);
     EXPECT_TRUE(settings.optimal);
     EXPECT_EQ(settings.cone.rayProvider, Provider::Auto);
 }

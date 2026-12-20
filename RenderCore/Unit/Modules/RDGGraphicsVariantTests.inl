@@ -308,7 +308,7 @@ TEST_F(RenderCoreTest, GBufferGroupsOpaqueMaskedAndMirroredDrawsWithoutChangingF
         capture.BindStorageBuffer("NodeBuffer", scene.GetNodesDataSSBO());
         capture.BindStorageBuffer("MaterialBuffer", scene.GetMaterialsDataSSBO());
         capture.BindStorageBuffer("UVBuffer", scene.GetUVBuffer());
-        BindSceneTextureArray(capture, device->CreateSampler({}), scene.GetSceneTextureViews());
+        BindRasterMaterialTextures(capture, device->CreateSampler({}), scene);
         capture.BindValue("uCameraData", sceneInputs.camera);
         capture.BindVertexBuffer(scene.GetVertexBuffer());
         capture.BindIndexBuffer(scene.GetIndexBuffer());

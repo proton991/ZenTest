@@ -9,6 +9,9 @@ Runs fixed-step ZenApp replays:
      and indirect shadow settling without trailing ghosting.
   4. The material wall and the original NewSponza brick wall beside light 3 have separate
      stationary and moving-camera flicker checks.
+  5. `reflection_motion`: a moving card and its reflection on a fixed plane, followed
+     by a subpixel pan across window bars and masked foliage and a camera cut.
+  6. `remote_light_edge`: an out-of-range point light moves beside stationary emissive bars.
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ from common import (
     DEFAULT_ZENAPP,
     build_provenance,
     cook_gltf,
+    file_sha256,
     load_capture_pair,
     make_base_setup,
     read_json,
@@ -41,9 +45,10 @@ from playground_base import _load_or_rasterize_node_ids, evaluate_capture_agains
 from Playgrounds.Generators.gltf_util import GltfBuilder, box_mesh, make_light_entry, quad_mesh, to_normalized
 from reference import get_or_build_reference, load_gltf_primitives
 from Playgrounds.PG06_DynamicTemporal.wall_flicker import POSES, run_wall_flicker
+from Playgrounds.PG06_DynamicTemporal.reflection_motion import generate_motion, run_motion, run_remote_light
 
 PLAYGROUND_ID = 'PG06_DynamicTemporal'
-DESCRIPTION = 'Deterministic temporal replays: camera orbit + hard cut, moving/toggling light, sliding opaque blocker'
+DESCRIPTION = 'Temporal replays of camera cuts, lights, blockers, moving reflections and thin silhouettes'
 TIER = 'visual'
 
 
@@ -145,7 +150,7 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
     cam_path = out / 'camera_orbit_cut.json'
     write_json(cam_path, {'keys': cam_keys})
 
-    # 2. Moving & toggling point light (frames 1..56)
+    # 2. Moving & toggling point light (hold frame 28 through +64)
     light_path = out / 'light_move_toggle.json'
     write_json(light_path, {
         'target': 'light',
@@ -174,6 +179,7 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
         'gltf': str(gltf_path),
         'package': str(pkg_path),
         'setup_path': str(setup_path),
+        'reflection_motion': generate_motion(out, sky_ktx, force),
         'replays': {
             'camera_orbit_cut': str(cam_path),
             'light_move_toggle': str(light_path),
@@ -212,6 +218,24 @@ def build_references(
         force=force,
     )
     return [{'view': 'camera_orbit_cut', 'env': 'soft_sky', 'oracle': 'mitsuba', 'spp': int(mitsuba_spp), 'meta': meta}]
+
+
+def _light_response(luma, min_range, failed):
+    # Settling alone can miss a delayed first response. The first image after
+    # each switch should be closer to the new held level than the previous one.
+    recovery = {}
+    for toggle, end, direction in ((16, 27, -1), (28, 92, 1)):
+        before = luma[toggle - 1]
+        step = np.mean([luma[f] for f in range(end - 3, end + 1)]) - before
+        if direction * step < min_range:
+            failed.append(f'insufficient_light_step_at_{toggle}')
+        else:
+            response = {str(t): float((luma[toggle + t] - before) / step)
+                        for t in (0, 1, 4, 8, 16, 32, 64) if toggle + t <= end}
+            recovery[str(toggle)] = response
+            if response['0'] < .5:
+                failed.append(f'delayed_light_response_at_{toggle}={response["0"]:.2%}')
+    return recovery
 
 
 def run_verify(
@@ -386,7 +410,7 @@ def run_verify(
 
     # 2. Light move & toggle + 3. Sliding blocker
     replay_cases = [
-        ('light_move_toggle', 56, list(range(14, 57)), 28 - 14, 0.02, 24),
+        ('light_move_toggle', 92, [*range(14, 57), 60, 89, 90, 91, 92], 28 - 14, 0.02, 24),
         ('blocker_slide', 56, list(range(14, 57)), 28 - 14, 0.015, 24),
     ]
     for rname, total_frames, cap_frames, change_idx, min_dyn_range, max_settle in replay_cases:
@@ -400,7 +424,7 @@ def run_verify(
                 f'--setup={setup_path}',
                 f'--scene-path={m["replays"][rname]}',
                 '--fixed-step', '--windowed', '--width=640', '--height=360',
-                '--backend=hardware', '--gi-method=screen-probes', '--no-ui',
+                '--backend=hardware', '--gi-method=screen-probes', '--no-ui', '--validation=required',
                 '--vsync=0', '--async-compute=0', '--warmup-frames=0', '--capture-linear-rgb',
                 f'--frames={total_frames}', f'--capture={prefix}',
                 '--capture-frames=' + ','.join(map(str, cap_frames)),
@@ -409,14 +433,21 @@ def run_verify(
             exe=exe,
         )
         srgb_seq, lin_seq, last_meta = [], [], None
-        for f in cap_frames:
-            srgb, lin, meta = load_capture_pair(Path(f'{prefix}.frame-{f}.ppm'))
-            srgb_seq.append(srgb)
-            lin_seq.append(lin)
-            last_meta = meta
         # Center back-wall ROI away from viewport border
         roi = np.zeros((360, 640), dtype=bool)
         roi[90:270, 180:460] = True
+        luma = {}
+        for f in cap_frames:
+            srgb, lin, meta = load_capture_pair(Path(f'{prefix}.frame-{f}.ppm'))
+            if lin is None or not np.isfinite(lin).all():
+                raise ValueError(f'Invalid linear capture in {rname} frame {f}')
+            # Keep the original continuous 14..56 settling window unchanged.
+            if f <= 56:
+                srgb_seq.append(srgb)
+                lin_seq.append(lin)
+            else:
+                luma[f] = lin[roi].mean(axis=0, dtype=np.float64) @ LUMA_WEIGHTS
+            last_meta = meta
         stab = evaluate_temporal_stability(srgb_seq, lin_seq, roi_mask=roi, change_index=change_idx)
         dyn_max = max(stab.get('dynamic_range_rgb', [0.0]))
         settle = stab.get('settle_frames_after_change', 999)
@@ -427,6 +458,10 @@ def run_verify(
             failed.append(f'no_response(dyn_range={dyn_max:.4f}<{min_dyn_range})')
         if settle > max_settle:
             failed.append(f'slow_settling={settle}>{max_settle}')
+        recovery = {}
+        if rname == 'light_move_toggle':
+            luma.update(zip(cap_frames[:len(lin_seq)], np.asarray(stab['roi_linear_means']) @ LUMA_WEIGHTS, strict=True))
+            recovery = _light_response(luma, min_dyn_range, failed)
         checks.append({
             'name': f'{rname}_response',
             'view': rname,
@@ -434,10 +469,22 @@ def run_verify(
             'oracle': 'temporal',
             'passed': len(failed) == 0,
             'failed_checks': failed,
+            **({'light_response': recovery} if recovery else {}),
             'summary': f'dyn_range={dyn_max:.4f}, settle={settle}f, conv+16={stab.get("convergence_at_plus_16", 0.0):.2f}',
             'anomaly_pixels': 0,
         })
         provs[rname] = build_provenance(exe, setup_path, [cmd], last_meta)
+        provs[rname]['scenePathSHA256'] = file_sha256(m['replays'][rname])
+
+    if not view_filter or 'reflection_motion' in view_filter:
+        motion_checks, provs['reflection_motion'] = run_motion(
+            pg_out / 'reflection_motion', m['reflection_motion'], exe)
+        checks.extend(motion_checks)
+
+    if not view_filter or 'remote_light_edge' in view_filter:
+        check, provs['remote_light_edge'] = run_remote_light(
+            pg_out / 'remote_light_edge', m['reflection_motion'], exe)
+        checks.append(check)
 
     for view in POSES:
         if not view_filter or view_filter in view or view in view_filter:

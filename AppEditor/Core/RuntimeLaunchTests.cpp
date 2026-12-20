@@ -209,7 +209,16 @@ TEST(RuntimeLaunch, RoundTripFullConfigurationAndWideIds)
     source.rendering.gi.cone.worldCacheUnusedFrames     = 64;
     source.rendering.gi.cone.worldCacheBudgetMiB        = 384;
     source.rendering.gi.cone.screenProbeGI              = true;
+    source.rendering.gi.cone.higherBounces              = rc::GIHigherBounces::Persistent;
     source.rendering.gi.cone.anchoredProbeHistoryFrames = 1u;
+    source.rendering.gi.cone.skyGuideHistory            = true;
+    source.rendering.gi.cone.diffuseProbeHistory        = true;
+    source.rendering.gi.cone.roughReflectionHistory     = true;
+    source.rendering.gi.cone.roughReflectionSpatial     = true;
+    source.rendering.gi.cone.perPixelSamples            = 2;
+    source.rendering.gi.cone.reblurSettings             = {41, 12, 8.5f, 7.0f, 20.25f, false};
+    source.rendering.gi.cone.worldCacheReuse            = true;
+    source.rendering.gi.cone.outputHistory              = true;
     source.rendering.gi.cone.fastProbeGather            = true;
     source.rendering.gi.cone.sampleLocalLights          = true;
     source.rendering.gi.cone.rayProvider                = rc::VoxelGISettings::RayProvider::Hardware;
@@ -298,13 +307,13 @@ TEST(RuntimeLaunch, OlderSetupsKeepWorldCacheFeedbackEnabled)
     EXPECT_TRUE(loaded.rendering.gi.cone.worldCacheFeedback);
 }
 
-// Setups saved before anchoredProbeHistoryFrames existed default to 32 frames.
+// Old setups that omit the retired probe window must load as current-frame probes.
 TEST(RuntimeLaunch, OlderSetupsDefaultProbeHistoryFrames)
 {
     std::string json;
     std::string error;
     ASSERT_TRUE(EncodeRuntimeLaunchSettings(Fixture(), json, error));
-    const std::string field    = "\"anchoredProbeHistoryFrames\":32,";
+    const std::string field    = "\"anchoredProbeHistoryFrames\":1,";
     const size_t      position = json.find(field);
     ASSERT_NE(position, std::string::npos);
     json.erase(position, field.size());
@@ -319,9 +328,9 @@ TEST(RuntimeLaunch, OlderSetupsDefaultProbeHistoryFrames)
     RuntimeLaunchSettings loaded;
     loaded.rendering.gi.cone.fastProbeGather            = true;
     loaded.rendering.gi.cone.sampleLocalLights          = true;
-    loaded.rendering.gi.cone.anchoredProbeHistoryFrames = 1u;
+    loaded.rendering.gi.cone.anchoredProbeHistoryFrames = 32u;
     ASSERT_TRUE(DecodeRuntimeLaunchSettings(json, loaded, error)) << error;
-    EXPECT_EQ(loaded.rendering.gi.cone.anchoredProbeHistoryFrames, 32u);
+    EXPECT_EQ(loaded.rendering.gi.cone.anchoredProbeHistoryFrames, 1u);
     EXPECT_FALSE(loaded.rendering.gi.cone.fastProbeGather);
     EXPECT_FALSE(loaded.rendering.gi.cone.sampleLocalLights);
 }

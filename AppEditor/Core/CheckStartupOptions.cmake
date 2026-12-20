@@ -17,6 +17,19 @@ foreach(option IN ITEMS "--gpu-culling=0" "--gpu-culling=1")
   endif()
 endforeach()
 
+foreach(region IN ITEMS "0,0,8" "-1,0,8,8" "0,0,0,8" "0,0,1025,1024" "0,0,8,8," "4294967296,0,8,8")
+  execute_process(COMMAND "${ZEN_APP}" "--capture-gi=${region}" RESULT_VARIABLE code ERROR_VARIABLE error)
+  if(NOT code EQUAL 2 OR NOT error MATCHES "capture-gi requires x,y,width,height")
+    message(FATAL_ERROR "Expected an invalid GI capture region for ${region}")
+  endif()
+endforeach()
+
+execute_process(COMMAND "${ZEN_APP}" --setup=dummy.zenrender --frames=32 --capture=probe.ppm --capture-frames=31
+    --capture-gi=0,0,8,8 --profile=trace RESULT_VARIABLE code ERROR_VARIABLE error)
+if(NOT code EQUAL 2 OR NOT error MATCHES "capture-gi requires")
+  message(FATAL_ERROR "GI diagnostics must stay off during timing")
+endif()
+
 foreach(option IN ITEMS "--gpu-culling=" "--gpu-culling=2" "--gpu-culling=-1" "--gpu-culling=true" "--gpu-culling=10")
   execute_process(COMMAND "${ZEN_APP}" "${option}" RESULT_VARIABLE code OUTPUT_VARIABLE output ERROR_VARIABLE error)
   string(FIND "${error}" "--gpu-culling requires 0 or 1" found)

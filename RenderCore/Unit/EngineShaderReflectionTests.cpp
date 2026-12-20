@@ -104,7 +104,7 @@ TEST(ShaderReflectionTests, SceneShadersKeepEveryBindingInItsDescriptorSet)
 
     ASSERT_EQ(info.SRDTable[0].size(), 2u);
 
-    ASSERT_EQ(info.SRDTable[1].size(), 4u);
+    ASSERT_EQ(info.SRDTable[1].size(), 5u);
 
     for (const RHIShaderResourceDescriptor& heap : info.SRDTable[0])
     {
@@ -150,6 +150,14 @@ TEST(ShaderReflectionTests, SceneShadersKeepEveryBindingInItsDescriptorSet)
     EXPECT_TRUE(uv.stageFlags.HasFlag(RHIShaderStageFlagBits::eVertex));
 
     EXPECT_FALSE(uv.stageFlags.HasFlag(RHIShaderStageFlagBits::eFragment));
+
+    const RHIShaderResourceDescriptor& sampling = info.SRDTable[1][4];
+    EXPECT_EQ(sampling.name, "uMaterialSampling");
+    EXPECT_EQ(sampling.set, 1u);
+    EXPECT_EQ(sampling.binding, 8u);
+    EXPECT_EQ(sampling.type, RHIShaderResourceType::eUniformBuffer);
+    EXPECT_TRUE(sampling.stageFlags.HasFlag(RHIShaderStageFlagBits::eFragment));
+    EXPECT_FALSE(sampling.stageFlags.HasFlag(RHIShaderStageFlagBits::eVertex));
 }
 
 TEST(ShaderReflectionTests, VoxelShaderInitializesAllDescriptorSets)

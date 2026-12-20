@@ -1,4 +1,5 @@
 #include "RenderCoreGPUFixture.h"
+#include "ZenRender/Features/Shared/HybridGI.h"
 
 namespace
 {

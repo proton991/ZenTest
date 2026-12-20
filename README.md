@@ -45,6 +45,8 @@ Visual and perf runs write machine-readable `report.json`, interactive `report.h
 
 Run the four wall-flicker checks with `run --tier visual --playground PG06 --view-filter wall_flicker`. They hold the camera and then compare identical poses on opposite legs of a strafe. The NewSponza case uses the original Intel `NewSponza_Main_glTF_003.gltf` with imported point light 3 raised to 1. PG06 reads the source location from the editor cache or from `ZENTEST_SPONZA_GLTF`. Set `ZENTEST_SPONZA_PACKAGE` to an existing reference-profile cook of that source to reuse it.
 
+For the small temporal fixtures, use `run --tier visual --playground PG06 --view-filter reflection_motion,light_move_toggle,blocker_slide`. A double-sided emitter moves in front of a fixed mirror. Its direct image moves three times as fast as its reflection. The check measures the reflection before and after display reconstruction with TAA disabled and enabled. A subpixel pan and reversal test window bar spacing, contrast and masked leaf area. The replay holds for 64 frames and cuts away and back. The light check records the first response and recovery through frame +64 in `report.json`.
+
 ## Notes
 
 - `SDL3WindowProbe` remains a separately configured manual Windows OS window diagnostic.

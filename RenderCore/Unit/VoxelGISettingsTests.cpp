@@ -18,10 +18,18 @@ TEST(VoxelGIRuntimeSettings, ReloadRejectsInvalidValuesWithoutPartiallyApplying)
     const char* rejected[] = {"async_compute=invalid",
                               "voxel_resolution=65",
                               "voxel_gi_samples=3",
+                              "voxel_gi_per_pixel_samples=0",
+                              "voxel_gi_per_pixel_samples=1025",
+                              "voxel_gi_reblur_history_frames=0",
+                              "voxel_gi_reblur_stabilization_frames=64",
+                              "voxel_gi_reblur_blur_radius=-1",
+                              "voxel_gi_reblur_specular_prepass_radius=129",
                               "voxel_gi_history_frames=0",
                               "voxel_gi_history_frames=257",
                               "voxel_gi_temporal=1",
                               "voxel_gi_filter=invalid",
+                              "voxel_gi_higher_bounces=unknown",
+                              "voxel_gi_rough_reflection_spatial=typo",
                               "voxel_gi_ray_provider=invalid",
                               "voxel_gi_ray_provider=legacy",
                               "voxel_gi_anchored_probe_history_frames=0",
@@ -281,6 +289,24 @@ TEST(VoxelGIRuntimeSettings, MethodOverridesPreserveUnspecifiedSetupValues)
     platform::ConfigLoader       bad(invalid);
     EXPECT_FALSE(LoadVoxelGIRuntimeSettings(bad, settings, &settings));
     EXPECT_EQ(settings, saved);
+
+    std::istringstream diffuse(
+        "voxel_gi_method=per-pixel-diffuse\nvoxel_gi_denoiser=spatiotemporal\n"
+        "voxel_gi_history_frames=8\nvoxel_gi_atrous_passes=2\nvoxel_gi_freeze_diffuse_sampling=true\n"
+        "voxel_gi_higher_bounces=persistent\nvoxel_gi_world_cache_reuse=false\nvoxel_gi_world_cache_seed=true\n");
+    platform::ConfigLoader filtered(diffuse);
+    ASSERT_TRUE(LoadVoxelGIRuntimeSettings(filtered, settings, &settings));
+    ResolveVoxelGIAutomaticProvider(settings, RHIGPUInfo{});
+    EXPECT_EQ(GetGIDenoiser(settings.cone), GIDenoiser::Spatiotemporal);
+    EXPECT_EQ(settings.cone.historyFrames, 8u);
+    EXPECT_EQ(settings.cone.atrousPasses, 2u);
+    EXPECT_TRUE(settings.cone.freezeDiffuseSampling);
+    EXPECT_EQ(settings.cone.higherBounces, GIHigherBounces::Persistent);
+    EXPECT_TRUE(settings.cone.worldCacheReuse);
+    EXPECT_FALSE(settings.cone.worldCacheSeed);
+    EXPECT_TRUE(settings.cone.UsesSingleFrameProbes());
+    EXPECT_FALSE(settings.cone.FiltersProbes());
+    EXPECT_FALSE(settings.cone.glossyReflectionHistory);
 }
 
 TEST(VoxelGIRuntimeSettings, DefaultShadowFallbackKeepsRequestedProviders)
@@ -496,6 +522,9 @@ TEST(VoxelGIRuntimeSettings, AutomaticTierRequiresTheConfiguredHardwarePipeline)
 TEST(VoxelGIRuntimeSettings, OptimalConfigurationFollowsCapabilityAndKeepsContent)
 {
     VoxelGIRuntimeSettings requested;
+    SetGIDenoiser(requested.cone, GIDenoiser::Spatiotemporal);
+    requested.cone.worldCacheReuse            = true;
+    requested.cone.skyGuideHistory            = true;
     requested.cone.samplingPhase              = 3;
     requested.cone.worldCacheBudgetMiB        = 384;
     requested.cone.anchoredProbeHistoryFrames = 16;
@@ -532,7 +561,11 @@ TEST(VoxelGIRuntimeSettings, OptimalConfigurationFollowsCapabilityAndKeepsConten
         EXPECT_EQ(GetGIMethod(settings.cone), std::get<2>(device));
         EXPECT_TRUE(settings.cone.worldRadianceCache);
         EXPECT_FALSE(settings.cone.restirGI);
-        EXPECT_EQ(GetGIDenoiser(settings.cone), GIDenoiser::Spatiotemporal);
+        EXPECT_EQ(GetGIDenoiser(settings.cone), GIDenoiser::Off);
+        EXPECT_TRUE(settings.cone.UsesSingleFrameProbes());
+        EXPECT_FALSE(settings.cone.skyGuideHistory);
+        EXPECT_FALSE(settings.cone.restirHistory);
+        EXPECT_FALSE(settings.cone.outputHistory);
         EXPECT_EQ(GetGIShadows(settings.cone), GIShadows::RayTracedReuse);
         EXPECT_EQ(settings.cone.indirectIntensity, 2.0f);
         EXPECT_EQ(settings.cone.samplingPhase, 3u);
@@ -675,6 +708,20 @@ TEST(VoxelGIRuntimeSettings, EveryCombinationRoundTripsThroughEngineConfigAndZen
                     SetGITracing(settings.cone, static_cast<GITracing>(tracing));
                     SetGIDenoiser(settings.cone, static_cast<GIDenoiser>(denoiser));
                     SetGIShadows(settings.cone, static_cast<GIShadows>(shadows));
+                    settings.cone.skyGuideHistory            = shadows == 0u;
+                    settings.cone.diffuseProbeHistory        = shadows != 0u;
+                    settings.cone.specularProbeHistory       = tracing != 0u;
+                    settings.cone.roughReflectionHistory     = method != 0u;
+                    settings.cone.roughReflectionSpatial     = shadows != 0u;
+                    settings.cone.perPixelSamples            = shadows == 0u ? 1u : 1024u;
+                    if (GetGIDenoiser(settings.cone) == GIDenoiser::Reblur)
+                    {
+                        settings.cone.reblurSettings = {42, 0, 12.5f, 0.0f, 18.25f, false};
+                    }
+                    settings.cone.glossyReflectionHistory    = shadows == 0u;
+                    settings.cone.worldCacheReuse            = tracing == 0u;
+                    settings.cone.restirHistory              = method == 0u;
+                    settings.cone.outputHistory              = denoiser != 0u;
                     settings.cone.pixelResolutionDivisor     = (method + shadows) % 2 == 0 ? 0u : 2u;
                     settings.cone.indirectIntensity          = 0.75f;
                     settings.cone.antiFirefly                = denoiser != 0;
@@ -783,6 +830,8 @@ TEST(VoxelGIRuntimeSettings, MethodAvailabilityFollowsTheTracingTier)
     EXPECT_NE(GetGIMethodUnavailableReason(GIMethod::PixelReSTIRCache, GITracing::Compute), nullptr);
     EXPECT_NE(GetGIMethodUnavailableReason(GIMethod::PixelReSTIRCache, GITracing::RayQueries), nullptr);
     EXPECT_NE(GetGIMethodUnavailableReason(GIMethod::ScreenProbes, GITracing::RayQueries), nullptr);
+    EXPECT_NE(GetGIMethodUnavailableReason(GIMethod::PerPixelDiffuse, GITracing::RayQueries), nullptr);
+    EXPECT_NE(GetGIMethodUnavailableReason(GIMethod::PerPixelDiffuse, GITracing::Compute), nullptr);
     for (uint32_t method = 0; method < static_cast<uint32_t>(GIMethod::Count); ++method)
     {
         EXPECT_EQ(GetGIMethodUnavailableReason(static_cast<GIMethod>(method), GITracing::RayTracingPipeline), nullptr);

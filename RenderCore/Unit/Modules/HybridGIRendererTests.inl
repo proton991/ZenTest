@@ -109,6 +109,8 @@ TEST_F(RenderCoreTest, ReSTIRHistoriesSurviveLightEditsAndFollowDeclinedModeChan
     gi.SetRenderScene(&scene);
     ASSERT_TRUE(gi.Init());
     VoxelGISettings settings;
+    SetGIDenoiser(settings, GIDenoiser::Spatiotemporal);
+    settings.skyGuideHistory        = true;
     settings.rayProvider            = VoxelGISettings::RayProvider::Hardware;
     settings.restirGI               = true;
     settings.pixelResolutionDivisor = 1; // Frame 8 switches from full to half to exercise history invalidation.
@@ -233,6 +235,8 @@ TEST_F(RenderCoreTest, HybridHistoriesPublishOnlySuccessfulFramesAndResizePerVie
     ASSERT_TRUE(gi.Init());
     // Establish the test's starting state independently of engine.cfg and earlier config tests.
     VoxelGISettings bounceSettings;
+    SetGIDenoiser(bounceSettings, GIDenoiser::Spatiotemporal);
+    bounceSettings.skyGuideHistory = true;
     // Exercise reflected-hit histories on the compute-only test device.
     bounceSettings.reflections            = VoxelGISettings::Reflections::On;
     bounceSettings.pixelResolutionDivisor = 1; // Native histories; reduced output histories are exercised below.

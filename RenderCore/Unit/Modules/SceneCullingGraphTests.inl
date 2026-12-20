@@ -268,7 +268,7 @@ RDGGraphicsPassDesc SceneCullMaterialGraphPass(const RenderScene& scene, RHISamp
     pass.BindStorageBuffer("NodeBuffer", scene.GetNodesDataSSBO());
     pass.BindStorageBuffer("MaterialBuffer", scene.GetMaterialsDataSSBO());
     pass.BindStorageBuffer("UVBuffer", scene.GetUVBuffer());
-    BindSceneTextureArray(pass, sampler, scene.GetSceneTextureViews(), scene.GetSceneSamplers());
+    BindRasterMaterialTextures(pass, sampler, scene);
     pass.BindValue("uCameraData", scene.GetCameraUniformData(), sizeof(sg::CameraUniformData));
     pass.BindVertexBuffer(scene.GetVertexBuffer());
     pass.BindIndexBuffer(scene.GetIndexBuffer());
