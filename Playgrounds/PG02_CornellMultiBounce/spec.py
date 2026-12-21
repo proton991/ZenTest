@@ -14,9 +14,11 @@ from typing import Any
 from common import (
     DEFAULT_SCENE_CACHE,
     DEFAULT_ZENAPP,
+    build_provenance,
     cook_gltf,
     make_base_setup,
     read_json,
+    run_zenapp,
     write_half_float_cube,
     write_json,
 )
@@ -189,6 +191,53 @@ def build_references(
     )
 
 
+def _emissive_panel(directory: Path, view: ViewSpec, exe: Path) -> tuple[dict, dict]:
+    """Check the emitter guide with a known integral and no sky, point light, history or denoising."""
+    directory.mkdir(parents=True, exist_ok=True)
+    setup = read_json(view.setup_path)
+    rendering = setup['rendering']
+    rendering['lights'] = []
+    rendering['gi']['cone'].update(analyticLighting=False, restirGI=False, restirHistory=False, reblur=False)
+    # The top of the short box sees the entire panel. Work in the authored coordinates below.
+    scale = rendering['normalizationScale']
+    center = np.array(rendering['normalizationCenter'])
+    setup['camera'].update(eye=[.1, .25, .41], target=(([.52, .85, .25] - center) * scale).tolist(),
+                           verticalFovDegrees=34.)
+    path, prefix = directory / 'panel.zenrender', directory / 'color'
+    write_json(path, setup)
+    command = run_zenapp([f'--setup={path}', '--warmup-frames=12', '--fixed-step', '--windowed', '--width=960',
+                          '--height=540', '--vsync=0', '--no-ui', '--async-compute=0', '--backend=hardware',
+                          '--frames=2', f'--capture={prefix}', '--capture-frames=1-2', '--gi-restir=false',
+                          '--gi-denoiser=off', '--capture-gi=416,238,128,64'], directory / 'zenapp.log', exe=exe)
+    frames = np.stack([np.fromfile(f'{prefix}.frame-{i}.ppm.gi.f32', dtype=np.float32).reshape(-1, 28, 4)
+                       for i in (1, 2)])
+    x, y, z = (frames[0, :, 13, :3] / scale + center).T
+    if x.size != 128 * 64 or not np.allclose(y, .85, atol=1e-4):
+        raise ValueError('Emissive panel crop missed the top of the short box')
+    # Integrate cos(receiver) * cos(emitter) / (pi * distance^2) over the
+    # square. This is also the hit probability under pure cosine sampling.
+    nodes, weights = np.polynomial.legendre.leggauss(6)
+    h2 = (2.98 - y) ** 2
+    probability = np.zeros_like(x)
+    for u, wu in zip(nodes, weights):
+        for v, wv in zip(nodes, weights):
+            d2 = (x - .45 * u) ** 2 + (z - .45 * v) ** 2 + h2
+            probability += wu * wv * .45 ** 2 * h2 / (np.pi * d2 ** 2)
+    p = float(probability.mean())
+    red = frames[:, :, 20, 0]  # Raw irradiance/pi, before receiver albedo. The panel emits 8 in red.
+    energy_error = abs(float(red.mean()) / (8 * p) - 1)
+    noise_ratio = float(red.std() / (8 * np.sqrt(p * (1 - p))))
+    failed = []
+    if not energy_error <= .02:
+        failed.append('panel_energy')
+    if not noise_ratio <= .5:
+        failed.append('panel_noise')
+    check = dict(name='emissive_panel', view=view.view_id, env=view.env_id, oracle='physical', passed=not failed,
+                 failed_checks=failed, energy_rel_err=energy_error, stddev_ratio=noise_ratio,
+                 summary=f'Panel energy error {energy_error:.2%}, standard deviation {noise_ratio:.2%} of cosine')
+    return check, build_provenance(exe, path, [command], read_json(f'{prefix}.frame-2.ppm.json'))
+
+
 def run_verify(
     *,
     run_dir: Path,
@@ -222,6 +271,8 @@ def run_verify(
 
         # Physical multi-bounce invariants on wide_box
         if v.view_id == 'wide_box':
+            panel, provs['emissive_panel'] = _emissive_panel(run_dir / 'emissive_panel', v, exe)
+            all_checks.append(panel)
             specimen_means = prov.get('specimen_mean_linear_rgb', {})
             # Ceiling receives ONLY indirect bounce (ceiling emitter is coplanar and point light is below)
             ceil_rgb = specimen_means.get('ceiling')

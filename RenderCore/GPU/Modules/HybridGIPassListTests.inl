@@ -182,7 +182,7 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
     device->GetShaderProgramManager().StoreProgram(
         ZEN_NEW() ComputeFileSP(device, "DiffuseConnectionCheckSP", "GI/Calibration/diffuse_connection_check.comp.spv"));
     constexpr uint32_t               samples = 16384u;
-    constexpr uint32_t               bytes   = 2u * samples * sizeof(Vec4);
+    constexpr uint32_t               bytes   = 3u * samples * sizeof(Vec4);
     RHIFlags<RHIBufferUsageFlagBits> storage;
     storage.SetFlags(RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer);
     RHIBuffer* output   = Buffer(bytes, storage, nullptr, RHIBufferAllocateType::eGPU);
@@ -203,13 +203,15 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
     ASSERT_TRUE(device->ExecuteRenderGraph(graph));
     device->WaitForIdle();
     const HeapVector<Vec4> results = ReadStaticBuffer<Vec4>(readback);
-    ASSERT_EQ(results.size(), 2u * samples);
+    ASSERT_EQ(results.size(), 3u * samples);
     glm::dvec4 mean(0);
-    glm::dvec2 reflected(0);
+    glm::dvec4 reflected(0);
+    glm::dvec2 anisotropic(0);
     for (uint32_t index = 0; index < samples; ++index)
     {
         const Vec4& result  = results[index];
-        reflected          += glm::dvec2(results[samples + index]);
+        reflected          += glm::dvec4(results[samples + index]);
+        anisotropic        += glm::dvec2(results[2u * samples + index]);
         ASSERT_GE(result.w, 0.0f) << "Invalid cosine PDF, blocked light leak or emission weighted by albedo";
         mean += glm::dvec4(result);
     }
@@ -218,6 +220,10 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
     reflected /= double(samples);
     EXPECT_NEAR(reflected.x, 1.0 - std::log(2.0), .001);
     EXPECT_NEAR(reflected.y, 1.0 - .5 * std::log(3.0), .001);
+    EXPECT_NEAR(reflected.z, .25, .001);
+    EXPECT_NEAR(reflected.w, 1.0 - .5 * std::log(3.0), .001);
+    anisotropic /= double(samples);
+    EXPECT_NEAR(anisotropic.x, anisotropic.y, .003);
     mean /= double(samples);
     // The cap and residual reconstruct unit radiance. The partially visible
     // lamp adds (1, .5, 0) before applying the hit response and emission.

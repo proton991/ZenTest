@@ -354,6 +354,50 @@ def _bright_sponza_wall(directory, setup, camera_path, exe):
     return checks, provenance
 
 
+def _lantern_bounce(directory, setup, exe):
+    """Slow shimmer on indirectly lit surfaces around the entrance lantern."""
+    directory.mkdir(exist_ok=True)
+    setup = deepcopy(setup)
+    setup['camera'].update(eye=[.265, -.146, -.072], target=[.379, -.242, -.097], verticalFovDegrees=70.)
+    rendering = setup['rendering']
+    # Match the editor's candela control in the normalized scene.
+    lamp = next(entry['light'] for entry in rendering['lights'] if entry['id'] == 3)
+    lamp['intensity'] = 150. * rendering['normalizationScale'] ** 2
+    setup['run'].update(windowWidth=1920, windowHeight=1080, renderWidth=1920, renderHeight=1080)
+    path, prefix = directory / 'lantern.zenrender', directory / 'color'
+    write_json(path, setup)
+    # Adjacent frames alone miss drift over the denoiser's history window.
+    frames = (1, 2, 31, 32, 71, 72, 120, 121, 129, 130)
+    command = run_zenapp([f'--setup={path}', f'--frames={frames[-1]}', '--warmup-frames=96', '--fixed-step',
+                          '--windowed', '--vsync=0', '--no-ui', '--async-compute=0', '--backend=hardware',
+                          f'--capture={prefix}', '--capture-frames=' + ','.join(map(str, frames))],
+                         directory / 'zenapp.log', exe=exe)
+    regions = {'left_wall': np.s_[270:450, 426:672], 'right_wall': np.s_[350:490, 1320:1420],
+               'floor': np.s_[400:512, 780:880]}
+    weights = np.asarray(LUMA_WEIGHTS, dtype=np.float32)
+    samples = {name: [] for name in regions}
+    pose = None
+    for frame in frames:
+        rgb, meta = _native_pixels(prefix, frame)
+        if pose is not None and pose != meta['projectionViewBits']:
+            raise ValueError(f'Lantern camera moved at frame {frame}')
+        pose = meta['projectionViewBits']
+        for name, patch in regions.items():
+            samples[name].append(rgb[patch] @ weights)
+    drift = {name: float(np.percentile(np.ptp(values, axis=0), 99)) for name, values in samples.items()}
+    failed = [name for name, value in drift.items() if value > 8.]
+    # The floor above the crossbar receives almost no direct light. Dropping
+    # rare bright paths can suppress the drift by turning this patch black.
+    floor = float(np.mean(samples['floor']))
+    if floor < 15.:
+        failed.append('lost_floor_bounce')
+    check = dict(name='sponza_lantern_bounce', view='sponza_wall_flicker', env='kloofendal_sun',
+                 oracle='temporal', passed=not failed, failed_checks=failed, p99_range_8bit=drift,
+                 floor_mean_8bit=floor, summary=f'150 cd, worst p99 range {max(drift.values()):.1f}/255, '
+                                               f'shadowed floor mean {floor:.1f}/255')
+    return check, build_provenance(exe, path, [command], meta)
+
+
 def _lantern_floor_shadow(directory, setup, exe):
     """The entrance lantern crossbar casts a continuous, roughly three-pixel shadow at 4K."""
     directory.mkdir(exist_ok=True)
@@ -435,6 +479,8 @@ def run_wall_flicker(view, directory, scene_cache, exe):
     if view == 'sponza_wall_flicker':
         bright_checks, provenance['brightWall'] = _bright_sponza_wall(directory / 'bright', setup, camera_path, exe)
         checks.extend(bright_checks)
+        bounce, provenance['lanternBounce'] = _lantern_bounce(directory / 'bounce', setup, exe)
+        checks.append(bounce)
         floor, provenance['lanternFloor'] = _lantern_floor_shadow(directory / 'floor', setup, exe)
         checks.append(floor)
         interior, provenance['interiorHistory'] = _interior_history(directory / 'interior', setup, exe)
