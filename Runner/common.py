@@ -420,7 +420,7 @@ def build_provenance(exe: Path, setup_path: Path, commands: list[list[str]],
             for k in (
                 'width', 'height', 'framebufferWidth', 'framebufferHeight', 'fullscreen',
                 'backend', 'giMethod', 'rayTracingPipeline', 'asyncCompute', 'tierFallback',
-                'giWidth', 'giHeight', 'perPixelSamples', 'perPixelReSTIR', 'reblur',
+                'giWidth', 'giHeight', 'perPixelSamples', 'diffuseCache', 'perPixelReSTIR', 'reblur',
             )
             if k in capture_meta
         }

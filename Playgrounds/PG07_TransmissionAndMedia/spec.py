@@ -1,11 +1,12 @@
 """PG07_TransmissionAndMedia: Optical bench testing Opaque+Decal vs Volume transmission parity.
 
-Tests two scene variants side-by-side:
+Tests two reference scenes and an isolated cache path:
   1. `opaque_plus_decal`: Opaque bay + resting coplanar AlphaMode::Blend decal (exercises Opt #5A
      decal decoupling — must stay on lean Binary/fast opaque path without darkening beneath the decal).
   2. `volume_optical_bench`: Thin tinted glass, thick Beer-Lambert slab, dispersive glass, nested
      refractive shells, and resting decal (verifies volumetric refraction, Beer-Lambert absorption,
      and split-vs-unified shading parity).
+  3. `cache_transmission`: A hidden emitter lights a diffuse wall through a tinted pane.
 """
 from __future__ import annotations
 
@@ -17,9 +18,11 @@ import numpy as np
 from common import (
     DEFAULT_SCENE_CACHE,
     DEFAULT_ZENAPP,
+    build_provenance,
     cook_gltf,
     make_base_setup,
     read_json,
+    run_zenapp,
     write_half_float_cube,
     write_json,
 )
@@ -244,6 +247,48 @@ def build_references(
     )
 
 
+def _cache_transmission(out: Path, sky: Path, exe: Path) -> tuple[dict, dict]:
+    # Looking at the black receiver, all primary diffuse rays leave toward
+    # +Z. Only a second segment from the white wall can reach the emitter
+    # at negative Z. A neutral bounce must reproduce the filter's RGB ratios.
+    b = GltfBuilder('CacheTransmission')
+
+    def panel(name, z, left, right, height, rgb, **properties):
+        material = b.add_material(name, dict(doubleSided=True, pbrMetallicRoughness=dict(
+            baseColorFactor=[*rgb, 1.], metallicFactor=0., roughnessFactor=1.), **properties))
+        b.add_mesh_node(name, quad_mesh([left, -height, z], [right, -height, z],
+                                       [right, height, z], [left, height, z]), material)
+
+    panel('receiver', 0., -.55, .55, .55, [0., 0., 0.])
+    panel('wall', 1., -2., 2., 2., [1., 1., 1.])
+    panel('filter', -.05, -2., 2., 2., [1., .5, .25],
+          extensions={'KHR_materials_transmission': {'transmissionFactor': 1.}})
+    panel('emitter', -.1, 1., 1.7, .4, [0., 0., 0.], emissiveFactor=[1., 1., 1.])
+    gltf = b.save(out, 'filtered')
+    package = cook_gltf(gltf, out / 'filtered.zenasset')
+    _, _, norm = load_gltf_primitives(gltf)
+    setup = make_base_setup(gltf_path=gltf, package_path=package, norm_center=norm['center'], norm_scale=norm['scale'],
+                            env_path=sky, env_lighting=False, env_skybox=False, lights=[], width=320, height=180,
+                            eye=to_normalized([0., 0., .5], norm), target=to_normalized([0., 0., 0.], norm))
+    path = write_json(out / 'filtered.zenrender', setup)
+    prefix = out / 'light'
+    cmd = run_zenapp([f'--setup={path}', '--fixed-step', '--windowed', '--width=320', '--height=180', '--no-ui',
+                      '--vsync=0', '--async-compute=0', '--backend=hardware', '--gi-diffuse-cache=true',
+                      '--gi-restir=false', '--warmup-frames=32', '--frames=1', f'--capture={prefix}',
+                      '--capture-frames=1', '--capture-gi=96,58,128,64'], out / 'zenapp.log', exe=exe)
+    meta = read_json(f'{prefix}.frame-1.ppm.json')
+    raw = np.fromfile(f'{prefix}.frame-1.ppm.gi.f32', dtype='<f4').reshape(64, 128, 28, 4)
+    rgb = raw[:, :, 20, :3].mean(axis=(0, 1), dtype=np.float64)
+    failed = []
+    if not np.isfinite(rgb).all() or rgb[0] <= 0:
+        failed.append('missing_transmitted_bounce')
+    elif not np.allclose(rgb / rgb[0], [1., .5, .25], rtol=.02):
+        failed.append('incorrect_transmission_tint')
+    check = dict(name='cache_transmission', view='cache_transmission', env='black', oracle='physical',
+                 passed=not failed, failed_checks=failed, summary=f'Filtered bounce RGB {rgb}')
+    return check, build_provenance(exe, path, [cmd], meta)
+
+
 def run_verify(
     *,
     run_dir: Path,
@@ -273,6 +318,11 @@ def run_verify(
         )
         all_checks.extend(checks)
         provs[f'{v.view_id}__{v.env_id}'] = prov
+
+    if not view_filter or view_filter in 'cache_transmission':
+        check, provs['cache_transmission'] = _cache_transmission(
+            run_dir / PLAYGROUND_ID / 'cache_transmission', scene_dir(scene_cache) / 'optical_sky.ktx', exe)
+        all_checks.append(check)
 
     return {
         'id': PLAYGROUND_ID,

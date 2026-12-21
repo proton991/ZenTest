@@ -19,6 +19,7 @@ TEST(VoxelGIRuntimeSettings, ReloadRejectsInvalidValuesWithoutPartiallyApplying)
                               "voxel_gi_per_pixel_samples=0",
                               "voxel_gi_per_pixel_samples=0.75",
                               "voxel_gi_per_pixel_samples=2",
+                              "voxel_gi_diffuse_cache=invalid",
                               "voxel_gi_reblur_history_frames=0",
                               "voxel_gi_reblur_stabilization_frames=64",
                               "voxel_gi_reblur_blur_radius=-1",
@@ -129,6 +130,7 @@ TEST(VoxelGIRuntimeSettings, EveryCombinationRoundTripsThroughEngineConfigAndZen
                     SetGIDenoiser(settings.cone, static_cast<GIDenoiser>(denoiser));
                     SetGIShadows(settings.cone, static_cast<GIShadows>(shadows));
                     settings.cone.perPixelSamples = shadows == 0u ? 0.25f : 0.5f;
+                    settings.cone.diffuseCache    = false;
                     if (GetGIDenoiser(settings.cone) == GIDenoiser::Reblur)
                     {
                         settings.cone.reblurSettings = {42, 0, 12.5f, 0.0f, 18.25f, false};

@@ -3,8 +3,8 @@
 Runs fixed-step ZenApp replays:
   1. `camera_orbit_cut`: Orbit + hard cut back to start pose -> checks matched-pose consistency,
      disocclusion recovery without NaN/black flash, and held temporal shimmer.
-  2. `light_move_toggle`: Point light toggles off/on & moves across room -> checks WorldRadianceCache
-     direct/indirect response, dynamic range, and settling speed.
+  2. `light_move_toggle`: Check response and settling after a light switch, then
+     check brightness continuity during small, sustained position changes.
   3. `blocker_slide`: Sliding opaque door moves across a lit wall -> checks dynamic TLAS update
      and indirect shadow settling without trailing ghosting.
   4. The material wall and the original NewSponza brick wall beside light 3 have separate
@@ -150,15 +150,20 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
     cam_path = out / 'camera_orbit_cut.json'
     write_json(cam_path, {'keys': cam_keys})
 
-    # 2. Moving & toggling point light (hold frame 28 through +64)
+    # 2. Preserve the full 64-frame hold, then move the lamp 0.05 mm
+    # per frame. The light revision changes on every step of the motion.
     light_path = out / 'light_move_toggle.json'
+    held = dict(frame=28, position=to_normalized([0.9, 1.65, 0.3], norm),
+                color=[0.45, 0.85, 1.0], intensity=0.28, enabled=True)
     write_json(light_path, {
         'target': 'light',
         'lightId': 1,
         'keys': [
             {'frame': 1, 'position': to_normalized([-0.8, 1.85, 0.4], norm), 'color': [1.0, 0.90, 0.72], 'intensity': 0.22, 'enabled': True},
             {'frame': 16, 'position': to_normalized([-0.8, 1.85, 0.4], norm), 'color': [1.0, 0.90, 0.72], 'intensity': 0.0, 'enabled': False},
-            {'frame': 28, 'position': to_normalized([0.9, 1.65, 0.3], norm), 'color': [0.45, 0.85, 1.0], 'intensity': 0.28, 'enabled': True},
+            held,
+            *(dict(held, frame=92 + i, position=to_normalized([0.9 + i * .00005, 1.65, 0.3], norm))
+              for i in range(1, 33)),
         ],
     })
 
@@ -410,7 +415,7 @@ def run_verify(
 
     # 2. Light move & toggle + 3. Sliding blocker
     replay_cases = [
-        ('light_move_toggle', 92, [*range(14, 57), 60, 89, 90, 91, 92], 28 - 14, 0.02, 24),
+        ('light_move_toggle', 124, [*range(14, 57), 60, *range(89, 97), 100, 108, 116, 124], 28 - 14, 0.02, 24),
         ('blocker_slide', 56, list(range(14, 57)), 28 - 14, 0.015, 24),
     ]
     for rname, total_frames, cap_frames, change_idx, min_dyn_range, max_settle in replay_cases:
@@ -441,6 +446,8 @@ def run_verify(
             srgb, lin, meta = load_capture_pair(Path(f'{prefix}.frame-{f}.ppm'))
             if lin is None or not np.isfinite(lin).all():
                 raise ValueError(f'Invalid linear capture in {rname} frame {f}')
+            if rname == 'light_move_toggle' and f > 92 and meta.get('scenePathKeyFrame') != f:
+                raise ValueError(f'Missing continuous light motion in frame {f}')
             # Keep the original continuous 14..56 settling window unchanged.
             if f <= 56:
                 srgb_seq.append(srgb)
@@ -462,6 +469,13 @@ def run_verify(
         if rname == 'light_move_toggle':
             luma.update(zip(cap_frames[:len(lin_seq)], np.asarray(stab['roi_linear_means']) @ LUMA_WEIGHTS, strict=True))
             recovery = _light_response(luma, min_dyn_range, failed)
+            held = np.mean([luma[f] for f in range(89, 93)])
+            change = max(abs(value - held) for f, value in luma.items() if f > 92)
+            recovery['motion_peak_linear_delta'] = float(change)
+            # Submillimeter steps must stay below the smallest detectable
+            # switch response required in this same region.
+            if change >= min_dyn_range:
+                failed.append(f'light_motion_luma_step={change:.4f}>={min_dyn_range}')
         checks.append({
             'name': f'{rname}_response',
             'view': rname,

@@ -98,8 +98,17 @@ def _measure(view, setup, prefix):
         mask[146:329, 115:422] = True
         return {'lit_brick': mask}
 
+    # Adjacent frames can look steady while light on the same bricks drifts
+    # over the history window. Reuse the holds bracketing the camera strafe.
+    modes = [('static', STATIC_PAIRS), ('moving', MOVING_PAIRS)]
+    if not material:
+        modes.append(('drift', [(1, 12), (61, 73), (12, 73)]))
     checks = []
-    for mode, pairs in [('static', STATIC_PAIRS), ('moving', MOVING_PAIRS)]:
+    for mode, pairs in modes:
+        # Coherent patches on smooth panels are visible individually. For
+        # longer brick-wall comparisons, measure the affected surface area.
+        metric = 'p99_8bit' if not material and mode != 'static' else 'peak_patch_8bit'
+        limit = (2. if material else 1.) if mode == 'static' else (3. if material else 2.)
         stats = {}
         for a, b in pairs:
             if poses[a] != poses[b]:
@@ -111,14 +120,12 @@ def _measure(view, setup, prefix):
                 sampled = diff[mask]
                 hot = np.count_nonzero(sampled >= 8.) / sampled.size
                 entry = stats.setdefault(name, {'peak_patch_8bit': 0., 'p99_8bit': 0., 'hot_fraction': 0.})
-                if peak >= entry['peak_patch_8bit']:
-                    entry.update(peak_patch_8bit=peak, worst_pair=[a, b])
+                p99 = float(np.percentile(sampled, 99))
+                if (p99 if metric == 'p99_8bit' else peak) >= entry[metric]:
+                    entry['worst_pair'] = [a, b]
+                entry['peak_patch_8bit'] = max(entry['peak_patch_8bit'], peak)
                 entry['hot_fraction'] = max(entry['hot_fraction'], hot)
-                entry['p99_8bit'] = max(entry['p99_8bit'], float(np.percentile(sampled, 99)))
-        # Coherent patches on smooth panels are visible individually. On the moving brick wall,
-        # measure the affected surface area so an isolated specular mortar edge cannot dominate.
-        metric = 'p99_8bit' if not material and mode == 'moving' else 'peak_patch_8bit'
-        limit = (2. if material else 1.) if mode == 'static' else (3. if material else 2.)
+                entry['p99_8bit'] = max(entry['p99_8bit'], p99)
         failed = [name for name, v in stats.items() if v[metric] > limit or v['hot_fraction'] > .001]
         checks.append(dict(name=f'{view}_{mode}', view=view, env='kloofendal_sun', oracle='temporal',
                            passed=not failed, failed_checks=failed, regions=stats,

@@ -206,13 +206,13 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
     ASSERT_EQ(results.size(), 3u * samples);
     glm::dvec4 mean(0);
     glm::dvec4 reflected(0);
-    glm::dvec2 anisotropic(0);
+    glm::dvec4 proposals(0);
     for (uint32_t index = 0; index < samples; ++index)
     {
         const Vec4& result  = results[index];
         reflected          += glm::dvec4(results[samples + index]);
-        anisotropic        += glm::dvec2(results[2u * samples + index]);
-        ASSERT_GE(result.w, 0.0f) << "Invalid cosine PDF, blocked light leak or emission weighted by albedo";
+        proposals          += glm::dvec4(results[2u * samples + index]);
+        ASSERT_GE(result.w, 0.0f) << "Invalid cosine sample, blocked light leak or emission weighted by albedo";
         mean += glm::dvec4(result);
     }
     // A white furnace exposes lost energy at grazing angles and bias from
@@ -222,8 +222,11 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
     EXPECT_NEAR(reflected.y, 1.0 - .5 * std::log(3.0), .001);
     EXPECT_NEAR(reflected.z, .25, .001);
     EXPECT_NEAR(reflected.w, 1.0 - .5 * std::log(3.0), .001);
-    anisotropic /= double(samples);
-    EXPECT_NEAR(anisotropic.x, anisotropic.y, .003);
+    proposals /= double(samples);
+    EXPECT_NEAR(proposals.x, proposals.y, .003);
+    // Clipping the cosine proposal removes a quarter of the furnace but leaves the entire cap visible.
+    EXPECT_NEAR(proposals.z, .75, .001);
+    EXPECT_NEAR(proposals.w, .25, .001);
     mean /= double(samples);
     // The cap and residual reconstruct unit radiance. The partially visible
     // lamp adds (1, .5, 0) before applying the hit response and emission.
@@ -328,6 +331,7 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
             // Keep the same source-only storage while switching GI sky lighting on, off and on.
             settings.cone.specularOcclusion     = step == 0;
             settings.cone.environmentLighting   = step != 2;
+            settings.cone.diffuseCache          = step != 1;
             settings.cone.freezeDiffuseSampling = step >= 2;
             ASSERT_TRUE(server.ApplyVoxelGISettings(settings));
             if (!settings.cone.environmentLighting)
@@ -346,7 +350,24 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                 EXPECT_EQ(fixture.scene->GetEnvironmentRevision(), environment);
                 EXPECT_GT(CountPassDependencies(*device, "EnvironmentSourceSetup", "EnvironmentSourceCenters"), 0u);
             }
-            // Both primary lobes must work without a world table or probe placement.
+            // The cache can be released and enabled again on a declined precache recording.
+            EXPECT_EQ(passes.find("DiffuseCacheUpdate") != std::string::npos, settings.cone.diffuseCache);
+            EXPECT_EQ(passes.find("DiffuseCacheResolve") != std::string::npos, settings.cone.diffuseCache);
+            if (settings.cone.diffuseCache)
+            {
+                EXPECT_GT(CountPassDependencies(*device, "PerPixelDiffuseTrace", "DiffuseCacheUpdate"), 0u);
+                if (settings.cone.specularOcclusion)
+                {
+                    EXPECT_GT(CountPassDependencies(*device, "PerPixelSpecularTrace", "DiffuseCacheUpdate"), 0u);
+                }
+                // Resolve consumes the samples and clears the same slots for the next update.
+                EXPECT_GT(CountPassDependencies(*device, "DiffuseCacheUpdate", "DiffuseCacheResolve",
+                                                RDGDependencyReason::eWriteAfterWrite),
+                          0u);
+                EXPECT_GT(CountPassDependencies(*device, "PerPixelDiffuseShade", "DiffuseCacheResolve",
+                                                RDGDependencyReason::eWriteAfterRead),
+                          0u);
+            }
             EXPECT_GE(CountPassDependencies(*device, "PerPixelDiffuseTrace", "PerPixelDiffuseShade"), 1u);
             EXPECT_GE(CountPassDependencies(*device, "PerPixelDiffuseShade", "SceneLighting"), 2u);
             EXPECT_EQ(passes.find("WorldCacheResolve"), std::string::npos);

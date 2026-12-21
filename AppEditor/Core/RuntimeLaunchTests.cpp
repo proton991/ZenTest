@@ -200,6 +200,7 @@ TEST(RuntimeLaunch, RoundTripFullConfigurationAndWideIds)
     source.rendering.gi.cone.restirGI                   = true;
     source.rendering.gi.cone.restirSpatial              = false;
     source.rendering.gi.cone.perPixelSamples            = 0.25f;
+    source.rendering.gi.cone.diffuseCache               = false;
     source.rendering.gi.cone.reblurSettings             = {41, 12, 8.5f, 7.0f, 20.25f, false};
     source.rendering.gi.cone.sampleLocalLights          = true;
     source.rendering.gi.cone.rayProvider                = rc::VoxelGISettings::RayProvider::Hardware;

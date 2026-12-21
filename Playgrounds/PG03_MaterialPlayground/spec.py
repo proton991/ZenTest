@@ -337,6 +337,25 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
             'specimens': ['neutral_floor', 'sphere_metal_polished'],
             'width': 960, 'height': 540, 'warmup_frames': 128, 'frames': 144, 'capture_frames': [12, 144],
         })
+        # The polished sphere shows both the indirectly lit floor and the distant sky.
+        eye = np.array([-.29609078, -.09571859, .028805017])
+        target = np.array([-.13279936, -.22614275, 1.1361268])
+        travel = (target - eye) * (.0036 / np.linalg.norm(target - eye))
+        mirror_path = out_dir / 'polished_dolly_cam.json'
+        mirror_setup = out_dir / 'polished_dolly__kloofendal_sun.zenrender'
+        write_json(mirror_path, {'keys': [
+            dict(frame=f, eye=(eye + t * travel).tolist(), target=(target + t * travel).tolist())
+            for f, t in [(1, 0), (16, 0), (36, 1), (56, 0), (76, -1), (96, 0)]
+        ]})
+        _write_temporal_setup(base_setup, KLOOFENDAL_HDR.resolve(), eye.tolist(), target.tolist(), mirror_setup,
+                              width=1920, height=1080, fov=70., optimal_gi=True)
+        for suffix, rate in [('', 1), ('_half', .5), ('_quarter', .25)]:
+            temporal_views.append({
+                'view_id': f'polished_dolly{suffix}', 'env_id': 'kloofendal_sun', 'mode': 'mirror_dolly',
+                'setup_path': str(mirror_setup), 'camera_path': str(mirror_path), 'gltf_path': str(gltf_path.resolve()),
+                'specimen': 'sphere_metal_polished', 'width': 1920, 'height': 1080, 'per_pixel_samples': rate,
+                'warmup_frames': 64, 'frames': 96, 'capture_frames': [1, 2, 3, 4, 8, 12, 16, 26, 46, 56, 66, 86, 96],
+            })
         metal_setup = out_dir / 'polished_volume__kloofendal_sun.zenrender'
         _write_temporal_setup(base_setup, KLOOFENDAL_HDR.resolve(), [-.25867033, -.07613641, .03772247],
                               [-1.1499987, -.52738357, .5590148], metal_setup,
@@ -518,6 +537,9 @@ def _run_temporal_view(
     ]
     if entry.get('camera_path'):
         args.insert(1, f'--camera-path={entry["camera_path"]}')
+    if entry['mode'] == 'mirror_dolly':
+        args.extend([f'--gi-per-pixel-samples={entry["per_pixel_samples"]}', '--gi-denoiser=reblur',
+                     '--gi-diffuse-cache=true', '--gi-reflections=true'])
     cmd = run_zenapp(args, cdir / 'zenapp.log', exe=exe)
 
     loaded = {f: load_capture_pair(Path(f'{prefix}.frame-{f}.ppm')) for f in cap_frames}
@@ -543,6 +565,33 @@ def _run_temporal_view(
         if dark_red < 32. or red - blue < 12. or green <= blue:
             failed.append('missing_warm_volume_reflection')
         summary = f'reflected slab median RGB ({red:.0f}, {green:.0f}, {blue:.0f}), red p10={dark_red:.1f}/255'
+    elif entry['mode'] == 'mirror_dolly':
+        if any(meta.get('perPixelSamples') != entry['per_pixel_samples'] or not meta.get('reblur')
+               or not meta.get('diffuseCache') or not meta.get('specularGI') for _, _, meta in loaded.values()):
+            failed.append('mirror_gi_settings_mismatch')
+        # Compare block averages on the flat reflected floor during the hold.
+        # The block size and visibility limit match the lantern panel check.
+        floor = np.stack([loaded[f][0][642:778, 676:1156].astype(np.float32) @ LUMA_WEIGHTS
+                          for f in cap_frames if f <= 16])
+        patches = floor.reshape(len(floor), floor.shape[1] // 8, 8, floor.shape[2] // 8, 8).mean(axis=(2, 4))
+        held = float(np.ptp(patches, axis=0).max())
+        if held > 8.:
+            failed.append(f'reflected_floor_block={held:.2f}>8.0')
+        # The cloud reflection is deterministic. Compare opposite directions
+        # at identical poses, including moving frames away from the start.
+        cloud = {f: im[180:364, 800:1112].astype(np.float32) @ LUMA_WEIGHTS for f, (im, _, _) in loaded.items()}
+        poses = {f: meta['projectionViewBits'] for f, (_, _, meta) in loaded.items()}
+        # The moving pairs repeat the same checkerboard phase. Include all four
+        # held phases so interpolated sky cannot alternate with traced sky.
+        pairs = [(1, 16), (2, 16), (3, 16), (4, 16), (16, 56), (16, 96), (26, 46), (66, 86)]
+        if len({tuple(poses[f]) for f in (16, 26, 66)}) != 3 or any(poses[a] != poses[b] for a, b in pairs):
+            failed.append('camera_pose_mismatch')
+        if np.array_equal(cloud[26], cloud[66]):
+            failed.append('missing_reflection_motion')
+        returned = max(float(np.abs(cloud[a] - cloud[b]).max()) for a, b in pairs)
+        if returned > 1.:
+            failed.append(f'mirror_sky_return={returned:.2f}>1.0')
+        summary = f'{specimen}: held floor block span {held:.2f}/255, matched-pose sky difference {returned:.2f}/255'
     elif entry['mode'] == 'panel_glints':
         # Inside the marked reflection of the frame and glass. An isolated flash can
         # disappear in the 8x8 mean used for the moving panel check.
@@ -669,8 +718,8 @@ def run_verify(
     temporal_views = pg_manifest.get('temporal_views', [])
     required_views = {'lantern_base_return'}
     if KLOOFENDAL_HDR.is_file():
-        required_views.update({'floor_and_mirror_return', 'iridescence_look', 'polished_volume',
-                               'lantern_panel', 'lantern_panel_glints'})
+        required_views.update({'floor_and_mirror_return', 'iridescence_look', 'polished_volume', 'polished_dolly',
+                               'polished_dolly_half', 'polished_dolly_quarter', 'lantern_panel', 'lantern_panel_glints'})
     missing_glint_path = any(v['view_id'] == 'lantern_panel_glints' and not v.get('camera_path') for v in temporal_views)
     if missing_glint_path or not required_views.issubset(v['view_id'] for v in temporal_views):
         generate(scene_cache)

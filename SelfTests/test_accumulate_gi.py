@@ -55,6 +55,9 @@ class AccumulateGITests(unittest.TestCase):
         self.write(5, rgb, perPixelReSTIR=True)
         with self.assertRaisesRegex(ValueError, "independent rays"):
             accumulate(self.prefix, self.output / "reused", 5, [2])
+        self.write(5, rgb, diffuseCache=True)
+        with self.assertRaisesRegex(ValueError, "gi-diffuse-cache=false"):
+            accumulate(self.prefix, self.output / "cached", 5, [2])
         self.write(5, rgb)
         for i, changes in enumerate([dict(giSamplingFrame=8), dict(projectionViewBits=[0] * 16),
                                      dict(giSpatialFilter=True), dict(reblur=True), {}]):

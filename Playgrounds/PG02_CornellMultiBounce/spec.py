@@ -192,7 +192,7 @@ def build_references(
 
 
 def _emissive_panel(directory: Path, view: ViewSpec, exe: Path) -> tuple[dict, dict]:
-    """Check the emitter guide with a known integral and no sky, point light, history or denoising."""
+    """Isolate the first segment. The analytic panel integral excludes interreflection."""
     directory.mkdir(parents=True, exist_ok=True)
     setup = read_json(view.setup_path)
     rendering = setup['rendering']
@@ -208,7 +208,8 @@ def _emissive_panel(directory: Path, view: ViewSpec, exe: Path) -> tuple[dict, d
     command = run_zenapp([f'--setup={path}', '--warmup-frames=12', '--fixed-step', '--windowed', '--width=960',
                           '--height=540', '--vsync=0', '--no-ui', '--async-compute=0', '--backend=hardware',
                           '--frames=2', f'--capture={prefix}', '--capture-frames=1-2', '--gi-restir=false',
-                          '--gi-denoiser=off', '--capture-gi=416,238,128,64'], directory / 'zenapp.log', exe=exe)
+                          '--gi-diffuse-cache=false', '--gi-denoiser=off', '--capture-gi=416,238,128,64'],
+                         directory / 'zenapp.log', exe=exe)
     frames = np.stack([np.fromfile(f'{prefix}.frame-{i}.ppm.gi.f32', dtype=np.float32).reshape(-1, 28, 4)
                        for i in (1, 2)])
     x, y, z = (frames[0, :, 13, :3] / scale + center).T
