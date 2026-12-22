@@ -38,6 +38,7 @@ from common import (  # noqa: E402
     timestamp_id,
     write_json,
 )
+from metrics import apply_image_error_gate  # noqa: E402
 from reference import cleanup_drjit  # noqa: E402
 from report import write_visual_reports  # noqa: E402
 
@@ -148,6 +149,10 @@ def cmd_build_references(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    if args.image_error_percent is not None:
+        if args.tier != 'visual' or not 0 < args.image_error_percent <= 100:
+            raise SystemExit('--image-error-percent requires --tier visual and a percentage in (0, 100].')
+        print(f'[visual] Mitsuba image error allowance {args.image_error_percent:g}%', flush=True)
     registry = discover_playgrounds()
     run_dir = (args.output or (DEFAULT_RUN_OUTPUT / f'{args.tier}-{timestamp_id()}')).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -183,6 +188,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             elif args.tier == 'perf' and args.include_sponza:
                 kwargs['include_sponza'] = True
             res = mod.run_verify(**kwargs)
+            if args.image_error_percent is not None:
+                apply_image_error_gate(res, args.image_error_percent)
             res['elapsed_seconds'] = time.perf_counter() - pg_t0
             pg_results.append(res)
 
@@ -210,6 +217,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             'elapsed_seconds': elapsed,
             'playgrounds': pg_results,
         }
+        if args.image_error_percent is not None:
+            summary['image_error_percent'] = args.image_error_percent
         json_path, html_path = write_visual_reports(run_dir, summary)
         print(f'\n[{args.tier}] {"PASSED" if overall else "FAILED"} in {elapsed:.1f}s', flush=True)
         print(f'  JSON report: {json_path}', flush=True)
@@ -253,6 +262,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument('--tier', choices=('unit', 'gpu', 'visual', 'perf', 'pr'), default='visual')
     r.add_argument('--playground', default='all')
     r.add_argument('--view-filter', default=None)
+    r.add_argument('--image-error-percent', type=float,
+                   help='Allow this percentage of image error for visual Mitsuba comparisons only')
     r.add_argument('--build-dir', type=Path, default=DEFAULT_BUILD_DIR)
     r.add_argument('--scene-cache', type=Path, default=DEFAULT_SCENE_CACHE)
     r.add_argument('--cache-dir', type=Path, default=DEFAULT_REFERENCE_CACHE)

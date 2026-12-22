@@ -81,13 +81,14 @@ def write_visual_reports(run_dir: Path, summary: dict[str, Any]) -> tuple[Path, 
                 'name': check.get('name', ''),
                 'oracle': check.get('oracle', ''),
                 'passed': bool(check.get('passed', False)),
+                'oracle_failures': check.get('oracle_failed_checks', []),
                 'flip_mean': check.get('flip_mean'),
                 'flip_p99': check.get('flip_p99'),
                 'energy_rel_err': check.get('energy_rel_err'),
                 'ssim': check.get('ssim'),
                 'local_block_err': check.get('local_block_err'),
                 'anomaly_pixels': check.get('anomaly_pixels', 0),
-                'detail': ', '.join(check.get('failed_checks', [])) or check.get('summary', ''),
+                'detail': ' · '.join(filter(None, [', '.join(check.get('failed_checks', [])), check.get('summary')])),
                 'sheet': check.get('contact_sheet'),
             })
 
@@ -98,6 +99,14 @@ def write_visual_reports(run_dir: Path, summary: dict[str, Any]) -> tuple[Path, 
     passed = sum(1 for r in rows if r['passed'])
     failed = total - passed
     overall_ok = bool(summary.get('passed', failed == 0))
+    allowance_html = ''
+    if 'image_error_percent' in summary:
+        accepted = sum(1 for r in rows if r['passed'] and r['oracle_failures'])
+        allowance_html = (
+            f'<p>Mitsuba image error allowance <strong>{summary["image_error_percent"]:g}%</strong>. '
+            f'{accepted} checks marked PASS* exceeded the original limits. '
+            'Temporal, physical, anomaly and performance checks retain their original limits.</p>'
+        )
 
     def fmt_num(val: Any, fmt: str) -> str:
         return '—' if val is None else format(val, fmt)
@@ -106,6 +115,10 @@ def write_visual_reports(run_dir: Path, summary: dict[str, Any]) -> tuple[Path, 
     for r in rows:
         status_cls = 'pass' if r['passed'] else 'fail'
         status_txt = 'PASS' if r['passed'] else 'FAIL'
+        detail = r['detail']
+        if r['passed'] and r['oracle_failures']:
+            status_txt = 'PASS*'
+            detail = 'Original comparison failed on ' + ', '.join(r['oracle_failures'])
         sheet_html = ''
         if r['sheet']:
             rel = Path(r['sheet']).as_posix()
@@ -127,7 +140,7 @@ def write_visual_reports(run_dir: Path, summary: dict[str, Any]) -> tuple[Path, 
             f'<td class="num">{fmt_num(r["ssim"], ".4f")}</td>'
             f'<td class="num">{fmt_num(r["local_block_err"], ".3f")}</td>'
             f'<td class="num">{r["anomaly_pixels"]}</td>'
-            f'<td>{html.escape(r["detail"])}{sheet_html}</td>'
+            f'<td>{html.escape(detail)}{sheet_html}</td>'
             f'</tr>'
         )
 
@@ -165,6 +178,7 @@ def write_visual_reports(run_dir: Path, summary: dict[str, Any]) -> tuple[Path, 
 <div style="color:var(--muted)">Tier: <strong>{html.escape(str(summary.get('tier', 'visual')))}</strong> &middot;
 Duration: <strong>{summary.get('elapsed_seconds', 0.0):.1f}s</strong> &middot;
 Status: <strong class="{'pass-txt' if overall_ok else 'fail-txt'}">{'PASSED' if overall_ok else 'FAILED'}</strong></div>
+{allowance_html}
 <div class="cards">
   <div class="card"><div class="label">Total Checks</div><div class="val">{total}</div></div>
   <div class="card"><div class="label">Passed</div><div class="val pass-txt">{passed}</div></div>

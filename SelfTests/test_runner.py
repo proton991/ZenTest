@@ -22,6 +22,7 @@ from common import (  # noqa: E402
 from masks import build_specimen_masks, dilate_mask, erode_mask  # noqa: E402
 from metrics import (  # noqa: E402
     MITSUBA_REF_THRESHOLDS,
+    apply_image_error_gate,
     compute_flip_maps,
     compute_masked_ssim,
     compute_ue5_local_global_error,
@@ -226,6 +227,28 @@ class RunnerSelfTests(unittest.TestCase):
         self.assertFalse(res['passed'])
         self.assertEqual(res['non_finite_pixels'], 1)
         self.assertEqual(res['negative_pixels'], 1)
+        res['oracle'] = 'mitsuba'
+        apply_image_error_gate({'checks': [res]}, 20)
+        self.assertFalse(res['passed'])
+
+    def test_image_allowance_is_inclusive_and_keeps_temporal_failures(self) -> None:
+        img = np.full((32, 32, 3), 128, dtype=np.uint8)
+        mask = np.ones(img.shape[:2], dtype=bool)
+        checks = []
+        # The two energy errors both print as 0.2000. Only the first is within the allowance.
+        for value in (4.0, 3.9999):
+            region = evaluate_region(
+                name='wall', ref_srgb_u8=img, cur_srgb_u8=img, mask=mask,
+                flip_map=np.full(mask.shape, 0.11), anomaly_map=~mask,
+                ref_linear=np.full(img.shape, 5.0), cur_linear=np.full(img.shape, value),
+            )
+            checks.append(dict(region, oracle='mitsuba'))
+        checks.append(dict(oracle='temporal', passed=False, failed_checks=['flicker']))
+        playground = {'checks': checks, 'passed': False}
+        apply_image_error_gate(playground, 20)
+        self.assertEqual([c['passed'] for c in checks], [True, False, False])
+        self.assertTrue(checks[0]['oracle_failed_checks'])
+        self.assertFalse(playground['passed'])
 
     def test_mask_rasterization_depth_and_erosion(self) -> None:
         # Identity clip matrix maps NDC [-1..1]x[-1..1]x[0..1] directly to viewport

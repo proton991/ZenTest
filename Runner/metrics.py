@@ -241,37 +241,10 @@ def evaluate_region(
     anom_px = int(np.count_nonzero(anomaly_map & m))
     anom_frac = float(anom_px) / float(px_count)
 
-    failed: list[str] = []
-    if non_finite_px > 0:
-        failed.append(f'non_finite={non_finite_px}')
-    if negative_px > 0:
-        failed.append(f'negative_linear={negative_px}')
-    if flip_mean > thresholds.max_flip_mean:
-        failed.append(f'flip_mean={flip_mean:.4f}>{thresholds.max_flip_mean:.4f}')
-    if flip_p99 > thresholds.max_flip_p99:
-        failed.append(f'flip_p99={flip_p99:.4f}>{thresholds.max_flip_p99:.4f}')
-    if thresholds.check_energy and energy_rel_err > thresholds.max_energy_rel_err:
-        failed.append(f'energy_err={energy_rel_err:.4f}>{thresholds.max_energy_rel_err:.4f}')
-    if thresholds.check_ssim and ssim < thresholds.min_ssim:
-        failed.append(f'ssim={ssim:.4f}<{thresholds.min_ssim:.4f}')
-    if thresholds.check_local_global:
-        if local_err > thresholds.max_local_block_err:
-            failed.append(f'local_err={local_err:.4f}>{thresholds.max_local_block_err:.4f}')
-        if global_err > thresholds.max_global_err:
-            failed.append(f'global_err={global_err:.4f}>{thresholds.max_global_err:.4f}')
-    if anom_px > thresholds.max_anomaly_pixels and anom_frac > thresholds.max_anomaly_fraction:
-        failed.append(f'anomalies={anom_px}px({anom_frac*100:.2f}%)')
-    if srgb_rmse > thresholds.max_srgb_rmse:
-        failed.append(f'srgb_rmse={srgb_rmse:.2f}>{thresholds.max_srgb_rmse:.2f}')
-    if p995_8bit > thresholds.max_p995_8bit:
-        failed.append(f'p995_8bit={p995_8bit:.1f}>{thresholds.max_p995_8bit:.1f}')
-
-    return {
+    result = {
         'name': name,
         'pixels': px_count,
         'skipped': False,
-        'passed': len(failed) == 0,
-        'failed_checks': failed,
         'non_finite_pixels': non_finite_px,
         'negative_pixels': negative_px,
         'flip_mean': flip_mean,
@@ -290,6 +263,52 @@ def evaluate_region(
         'p995_8bit': p995_8bit,
         'thresholds': asdict(thresholds),
     }
+    failed = _region_failures(result, thresholds)
+    return dict(result, passed=not failed, failed_checks=failed)
+
+
+def _region_failures(region: dict[str, Any], limits: MetricThresholds, allowance: float = 0.0) -> list[str]:
+    failed: list[str] = []
+
+    def upper(name: str, value: float, limit: float, digits: int = 4, scale: float = 1.0) -> None:
+        # An allowance can only relax a limit. Invalid pixels and anomalies are independent guards.
+        limit = max(limit, allowance * scale)
+        if value > limit:
+            failed.append(f'{name}={value:.{digits}f}>{limit:.{digits}f}')
+
+    if region['non_finite_pixels'] > 0:
+        failed.append(f'non_finite={region["non_finite_pixels"]}')
+    if region['negative_pixels'] > 0:
+        failed.append(f'negative_linear={region["negative_pixels"]}')
+    upper('flip_mean', region['flip_mean'], limits.max_flip_mean)
+    upper('flip_p99', region['flip_p99'], limits.max_flip_p99)
+    if limits.check_energy:
+        upper('energy_err', region['energy_rel_err'], limits.max_energy_rel_err)
+    min_ssim = min(limits.min_ssim, 1 - allowance)
+    if limits.check_ssim and region['ssim'] < min_ssim:
+        failed.append(f'ssim={region["ssim"]:.4f}<{min_ssim:.4f}')
+    if limits.check_local_global:
+        upper('local_err', region['local_block_err'], limits.max_local_block_err)
+        upper('global_err', region['global_err'], limits.max_global_err)
+    if region['anomaly_pixels'] > limits.max_anomaly_pixels and region['anomaly_fraction'] > limits.max_anomaly_fraction:
+        failed.append(f'anomalies={region["anomaly_pixels"]}px({region["anomaly_fraction"]:.2%})')
+    upper('srgb_rmse', region['srgb_rmse'], limits.max_srgb_rmse, 2, scale=255)
+    upper('p995_8bit', region['p995_8bit'], limits.max_p995_8bit, 1, scale=255)
+    return failed
+
+
+def apply_image_error_gate(playground: dict[str, Any], percent: float) -> None:
+    """Reassess Mitsuba comparisons using unrounded measurements, keeping the original oracle verdict."""
+    if not 0 < percent <= 100:
+        raise ValueError('Image error allowance must be in (0, 100] percent.')
+    for check in playground['checks']:
+        if check.get('oracle') != 'mitsuba' or check.get('skipped'):
+            continue
+        original = MetricThresholds(**check['thresholds'])
+        check.setdefault('oracle_failed_checks', check['failed_checks'])
+        check['failed_checks'] = _region_failures(check, original, percent / 100)
+        check['passed'] = not check['failed_checks']
+    playground['passed'] = all(c['passed'] for c in playground['checks'])
 
 
 def evaluate_temporal_stability(
