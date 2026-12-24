@@ -45,7 +45,8 @@ protected:
                    asset::SceneImportStage         importStage   = asset::SceneImportStage::Queued,
                    bool                            recook        = false,
                    asset::SceneImportFileProgress  fileProgress  = {},
-                   asset::SceneImportCacheProgress cacheProgress = {})
+                   asset::SceneImportCacheProgress cacheProgress = {},
+                   asset::SceneImportCookProgress  cookProgress  = {})
     {
         ImGui::NewFrame();
 
@@ -56,6 +57,7 @@ protected:
         state.recook        = recook;
         state.fileProgress  = fileProgress;
         state.cacheProgress = cacheProgress;
+        state.cookProgress  = cookProgress;
         ImGui::LogToBuffer();
         action       = DrawSceneLoadingDialog(state, "Import failed");
         renderedText = ImGui::GetCurrentContext()->LogBuffer.c_str();
@@ -160,6 +162,24 @@ TEST_F(SceneLoadingDialog, DiscoveryDoesNotPresentAPercentageFromAnIncompleteTot
     // The status line and the indeterminate bar both name the operation.
     EXPECT_NE(renderedText.find("Reading scene data...", renderedText.find("Reading scene data...") + 1), std::string::npos)
         << renderedText;
+}
+
+TEST_F(SceneLoadingDialog, CookProgressAdvancesDuringTheLastTexture)
+{
+    asset::SceneImportControl control;
+    control.SetCookProgress(0, 12);
+    control.SetCookProgress(11, 12);
+    DrawFrame(SceneLoadStage::Reading);
+    control.SetCookMipProgress(2, 9, 1);
+    DrawFrame(SceneLoadStage::Reading, asset::SceneImportStage::CookingAssets, false, {}, {}, control.GetCookProgress());
+    EXPECT_NE(renderedText.find("mip 2 / 9"), std::string::npos) << renderedText;
+    EXPECT_NE(renderedText.find("normal check 1"), std::string::npos) << renderedText;
+    control.SetCookMipProgress(2, 9, 7);
+    DrawFrame(SceneLoadStage::Reading, asset::SceneImportStage::CookingAssets, false, {}, {}, control.GetCookProgress());
+    EXPECT_NE(renderedText.find("normal check 7"), std::string::npos) << renderedText;
+    control.SetCookProgress(12, 12);
+    DrawFrame(SceneLoadStage::Reading, asset::SceneImportStage::CookingAssets, false, {}, {}, control.GetCookProgress());
+    EXPECT_NE(renderedText.find("12 / 12 textures"), std::string::npos) << renderedText;
 }
 
 TEST_F(SceneLoadingDialog, CacheProgressTracksResources)
