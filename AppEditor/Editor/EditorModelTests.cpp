@@ -1493,6 +1493,41 @@ TEST(EditorModel, DefaultSourceOpenCompressesTexturesAndKeepsReferenceCacheSepar
     ASSERT_TRUE(cached.scene) << cached.error;
     EXPECT_TRUE(cached.cacheHit);
 
+    // Older editor builds used a different filename per producer build.
+    const std::filesystem::path model = directory / "cache" / "surface";
+    std::filesystem::path       manifest;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(model))
+    {
+        if (entry.path().extension() == ".zenasset" && entry.path().stem().string().starts_with("desktop-"))
+        {
+            manifest = entry.path();
+        }
+    }
+    ASSERT_FALSE(manifest.empty());
+    std::error_code error;
+    std::filesystem::rename(manifest, model / "desktop-0123456789abcdef.zenasset", error);
+    ASSERT_FALSE(error) << error.message();
+    const asset::SceneLoadResult recovered = asset::LoadSourceScene(request);
+    ASSERT_TRUE(recovered.scene) << recovered.error;
+    EXPECT_TRUE(recovered.cacheHit);
+    EXPECT_FALSE(std::filesystem::exists(manifest));
+
+    const std::filesystem::path           texture = directory / "paint.tga";
+    const std::filesystem::file_time_type stamp   = std::filesystem::last_write_time(texture);
+    {
+        std::fstream edit(texture, std::ios::binary | std::ios::in | std::ios::out);
+        edit.seekp(18);
+        edit.put(0);
+        ASSERT_TRUE(edit.good());
+    }
+    std::filesystem::last_write_time(texture, stamp, error);
+    ASSERT_FALSE(error) << error.message();
+    const asset::SceneLoadResult changed = asset::LoadSourceScene(request);
+    ASSERT_TRUE(changed.scene) << changed.error;
+    EXPECT_FALSE(changed.cacheHit);
+    EXPECT_TRUE(std::filesystem::exists(manifest));
+    EXPECT_TRUE(asset::LoadSourceScene(request).cacheHit);
+
     for (const asset::SceneLoadResult* result : {&first, &reference, &cached})
     {
         const HeapVector<sg::Texture*> textures = result->scene->scene->GetComponents<sg::Texture>();
