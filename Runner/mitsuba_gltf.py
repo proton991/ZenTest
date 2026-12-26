@@ -62,6 +62,14 @@ def _get_ggx_albedo_tex() -> mi.Texture:
     return _GGX_ALBEDO_TEX
 
 
+def _surface_ray_origin(si: mi.SurfaceInteraction3f, direction: mi.Vector3f) -> mi.Point3f:
+    # Exported vertices are in a unit box. Allow for float interpolation
+    # error at that scale. The default spawn offset can step over blockers
+    # on shadow rays or skip the exit interface on a refracted path.
+    error = 16.0 * dr.epsilon(mi.Float) * dr.maximum(1.0, dr.max(dr.abs(si.p)))
+    return dr.fma(si.n, dr.copysign(error, dr.dot(si.n, direction)), si.p)
+
+
 def _mis_weight(pdf_a: mi.Float, pdf_b: mi.Float) -> mi.Float:
     a2 = pdf_a * pdf_a
     b2 = pdf_b * pdf_b
@@ -745,6 +753,7 @@ def register_gltf_plugins() -> None:
             super().__init__(props)
             self.max_depth = int(props.get('max_depth', 12))
             self.rr_depth = int(props.get('rr_depth', 6))
+            self.terminal_delta_lights = bool(props.get('terminal_delta_lights', False))
 
         @dr.syntax
         def sample(self, scene: mi.Scene, sampler: mi.Sampler, ray: mi.RayDifferential3f,
@@ -825,8 +834,13 @@ def register_gltf_plugins() -> None:
                 occlusion = dr.select(has_occlusion, si.shape.eval_attribute_1('gltf_occlusion', si, has_occlusion), 1.0)
 
                 # Next Event Estimation (direct lights + envmap/area lights)
-                active_nee = active_surface & mi.has_flag(bsdf.flags(), mi.BSDFFlags.Smooth) & (depth + 1 < self.max_depth)
+                # A bounded first-hit estimator can still connect to a point light
+                # at its last vertex. Finite emitters need another surface segment.
+                can_continue = depth + 1 < self.max_depth
+                active_nee = active_surface & mi.has_flag(bsdf.flags(), mi.BSDFFlags.Smooth)
+                active_nee &= can_continue | self.terminal_delta_lights
                 em_nee, ds_nee = self._sample_emitter(si, scene, sampler, cur_medium, channel, active_nee)
+                active_nee &= can_continue | ds_nee.delta
                 bsdf_val_nee, bsdf_pdf_nee = bsdf.eval_pdf(ctx, si, si.to_local(ds_nee.d), active_nee)
                 nee_dir_pdf = dr.select(ds_nee.delta, mi.Float(0.0), bsdf_pdf_nee)
                 # Baked occlusion applies to environment and indirect transport. An immediately
@@ -840,6 +854,7 @@ def register_gltf_plugins() -> None:
                 throughput[active_surface] *= bsdf_weight
                 eta[active_surface] *= bs.eta
                 bsdf_ray = si.spawn_ray(si.to_world(bs.wo))
+                bsdf_ray.o = _surface_ray_origin(si, bsdf_ray.d)
                 bsdf_ray.time = mi.Float(0.0)
                 ray[active_surface] = bsdf_ray
                 needs_intersection |= active_surface
@@ -875,7 +890,14 @@ def register_gltf_plugins() -> None:
             cur_medium = dr.select(active, medium, dr.zeros(mi.MediumPtr))
             cur_medium[active & si.is_medium_transition()] = si.target_medium(ds.d)
 
-            ray = si.spawn_ray_to(ds.p)
+            origin = _surface_ray_origin(si, ds.d)
+            delta = ds.p - origin
+            distance = dr.norm(delta)
+            # An infinite light fixes the direction, a finite one the endpoint.
+            infinite = mi.has_flag(ds.emitter.flags(), mi.EmitterFlags.Infinite)
+            direction = dr.select(infinite, ds.d, delta / dr.maximum(distance, dr.epsilon(mi.Float)))
+            ray = mi.Ray3f(origin, direction)
+            ray.maxt = distance * (1.0 - mi.math.ShadowEpsilon)
             # Tag delta-light shadow rays with time=1.0 so refractive glass & light enclosures transmit them
             ray.time = dr.select(ds.delta, mi.Float(1.0), mi.Float(0.0))
             max_dist = mi.Float(ray.maxt)
@@ -911,10 +933,7 @@ def register_gltf_plugins() -> None:
                 tr_mult[active_surf] *= bsdf_s.eval_null_transmission(si_s, active_surf)
 
                 transmittance *= tr_mult
-                next_ray = si_s.spawn_ray(mi.Vector3f(ray.d))
-                next_ray.time = ray.time
-                ray[active_surf] = next_ray
-                ray.maxt = remaining
+                ray.o[active_surf] = _surface_ray_origin(si_s, ray.d)
                 needs_hit |= active_surf
 
                 active &= active_surf & dr.any(transmittance != 0.0)

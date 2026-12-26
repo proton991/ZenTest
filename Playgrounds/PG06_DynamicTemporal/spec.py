@@ -12,6 +12,7 @@ Runs fixed-step ZenApp replays:
   5. `reflection_motion`: a moving card and its reflection on a fixed plane, followed
      by a subpixel pan across window bars and masked foliage and a camera cut.
   6. `remote_light_edge`: an out-of-range point light moves beside stationary emissive bars.
+  7. `bistro_interior_turn`: full-view flashes on return from a rapid 110° sweep.
 """
 from __future__ import annotations
 
@@ -44,8 +45,9 @@ from metrics import (
 from playground_base import _load_or_rasterize_node_ids, evaluate_capture_against_oracle
 from Playgrounds.Generators.gltf_util import GltfBuilder, box_mesh, make_light_entry, quad_mesh, to_normalized
 from reference import get_or_build_reference, load_gltf_primitives
-from Playgrounds.PG06_DynamicTemporal.wall_flicker import POSES, run_wall_flicker
+from Playgrounds.PG06_DynamicTemporal.wall_flicker import POSES, run_bistro_turn, run_wall_flicker
 from Playgrounds.PG06_DynamicTemporal.reflection_motion import generate_motion, run_motion, run_remote_light
+from Playgrounds.PG06_DynamicTemporal.radiance_cache_1080p import ALL_SUITES, run_all_radiance_cache_1080p
 
 PLAYGROUND_ID = 'PG06_DynamicTemporal'
 DESCRIPTION = 'Temporal replays of camera cuts, lights, blockers, moving reflections and thin silhouettes'
@@ -490,14 +492,35 @@ def run_verify(
         provs[rname] = build_provenance(exe, setup_path, [cmd], last_meta)
         provs[rname]['scenePathSHA256'] = file_sha256(m['replays'][rname])
 
-    if not view_filter or 'reflection_motion' in view_filter:
+    if not view_filter or view_filter == 'reflection_motion' or (view_filter in 'reflection_motion'):
         motion_checks, provs['reflection_motion'] = run_motion(
             pg_out / 'reflection_motion', m['reflection_motion'], exe)
         checks.extend(motion_checks)
 
+    if view_filter and 'reflection_motion_1080p' in view_filter:
+        if 'setup_1080p' not in m['reflection_motion']:
+            m = generate(scene_cache)
+        motion_1080p_checks, provs['reflection_motion_1080p'] = run_motion(
+            pg_out / 'reflection_motion_1080p', m['reflection_motion'], exe, scale=5)
+        checks.extend(motion_1080p_checks)
+
+    if view_filter and view_filter.startswith('radiance_cache_1080p'):
+        _, separator, selection = view_filter.partition(':')
+        suites = tuple(selection.split(',')) if separator else ALL_SUITES
+        if not set(suites).issubset(ALL_SUITES):
+            raise ValueError(f'Unknown radiance cache suite in {selection}')
+        rc_checks, provs['radiance_cache_1080p'] = run_all_radiance_cache_1080p(
+            run_dir=pg_out / 'radiance_cache_1080p', scene_cache=scene_cache, cache_root=cache_root, exe=exe, suites=suites)
+        checks.extend(rc_checks)
+
     if not view_filter or 'remote_light_edge' in view_filter:
-        check, provs['remote_light_edge'] = run_remote_light(
-            pg_out / 'remote_light_edge', m['reflection_motion'], exe)
+        native = view_filter == 'remote_light_edge_1080p'
+        view = 'remote_light_edge_1080p' if native else 'remote_light_edge'
+        check, provs[view] = run_remote_light(pg_out / view, m['reflection_motion'], exe, scale=5 if native else 1)
+        checks.append(check)
+
+    if not view_filter or view_filter in 'bistro_interior_turn' or 'bistro_interior_turn' in view_filter:
+        check, provs['bistro_interior_turn'] = run_bistro_turn(pg_out / 'bistro_interior_turn', scene_dir(scene_cache), exe)
         checks.append(check)
 
     for view in POSES:

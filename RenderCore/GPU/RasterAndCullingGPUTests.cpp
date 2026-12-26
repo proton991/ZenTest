@@ -1,4 +1,7 @@
 #include "RenderCoreGPUFixture.h"
+#include "ZenRender/Features/GBufferFeature.h"
+#include "ZenRender/Features/SceneCullingFeature.h"
+#include "ZenRender/Features/Shared/MaterialSampling.h"
 #include "Graphics/RenderCore/TextureStreaming.h"
 #include "Graphics/RenderCore/TextureDemand.h"
 

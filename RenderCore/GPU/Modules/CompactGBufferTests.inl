@@ -7,6 +7,7 @@ TEST_P(RasterComputeGPUTest, CompactGBufferPreservesNormalsPositionsAndPlanarDer
     {
         Vec4 normal;
         Vec4 pixelDepth;
+        Vec4 guideAndAniso;
     };
 
     const Mat4 view = glm::lookAt(Vec3(0.55f, -0.15f, 1.2f), Vec3(-0.4f, 0.2f, -0.7f), glm::normalize(Vec3(0.2f, 1.0f, 0.1f)));
@@ -67,12 +68,33 @@ TEST_P(RasterComputeGPUTest, CompactGBufferPreservesNormalsPositionsAndPlanarDer
 
                 const Vec4 clip = projection * viewPosition;
 
-                samples.push_back({Vec4(normal, 0), Vec4(pixel, clip.z / clip.w, 0)});
+                float previousW = distance;
+                if (index == 0)
+                {
+                    previousW = 1e-10f; // Sub-FP16 positive must sign-tag negative to match ReceiverPreviousW <= 0.
+                }
+                else if (index == 1)
+                {
+                    previousW = 5e-7f;
+                }
+                else if (index == 2)
+                {
+                    previousW = 0.0f;
+                }
+                else if (index == 3)
+                {
+                    previousW = -distance;
+                }
+                const float mappedFlag = (index & 1u) == 0u ? 1.0f : 0.0f;
+                const float anisotropy = index % 4 == 0 ? 0.001f : float(index % 4) / 3.0f;
+                const float angle      = 3.14159265f * (float(index) + 0.5f) / 64.0f;
+                samples.push_back(
+                    {Vec4(normal, 0), Vec4(pixel, clip.z / clip.w, 0), Vec4(previousW, mappedFlag, anisotropy, angle)});
 
                 expectedPositions.push_back(Vec3(inverseView * glm::dvec4(viewPosition)));
             }
 
-            const uint32_t outputBytes = 64 * 3 * sizeof(Vec4);
+            const uint32_t outputBytes = 64 * 5 * sizeof(Vec4);
 
             RHIBuffer* input  = Buffer(static_cast<uint32_t>(samples.size() * sizeof(Sample)), RHIBufferAllocateType::eCPUWrite,
                                        samples.data());
@@ -121,20 +143,45 @@ TEST_P(RasterComputeGPUTest, CompactGBufferPreservesNormalsPositionsAndPlanarDer
 
             const HeapVector<Vec4> results = ReadStaticBuffer<Vec4>(readback);
 
-            ASSERT_EQ(results.size(), 64u * 3);
+            ASSERT_EQ(results.size(), 64u * 5);
 
             for (uint32_t index = 0; index < 64; ++index)
             {
                 SCOPED_TRACE(index);
 
                 // Less than 0.006 degrees of normal error after actual shader UNORM quantization.
-                EXPECT_LT(glm::length(Vec3(results[index * 3]) - Vec3(samples[index].normal)), 0.0001f);
+                EXPECT_LT(glm::length(Vec3(results[index * 5]) - Vec3(samples[index].normal)), 0.0001f);
+
+                // The clearcoat tag leaves about 15 bits for the first octahedral coordinate.
+                EXPECT_LT(results[index * 5].w, 0.0002f);
 
                 // Forward D32 precision grows quadratically with distance at the 0.001 near plane.
-                EXPECT_LT(glm::length(Vec3(results[index * 3 + 1]) - expectedPositions[index]),
+                EXPECT_LT(glm::length(Vec3(results[index * 5 + 1]) - expectedPositions[index]),
                           0.0001f + distance * distance * 0.0001f);
 
-                EXPECT_GT(glm::dot(Vec3(results[index * 3 + 2]), expectedDerivative), 0.9999f);
+                EXPECT_GT(glm::dot(Vec3(results[index * 5 + 2]), expectedDerivative), 0.9999f);
+
+                // Receiver guide sign (NRD pos.w > 0) must agree strictly with ReceiverPreviousW > 0.
+                const Vec4  guideResult = results[index * 5 + 3];
+                const float inputW      = samples[index].guideAndAniso.x;
+                const bool  expectValid = inputW > 1e-6f;
+                EXPECT_EQ(guideResult.x > 0.0f, expectValid);
+                EXPECT_EQ(guideResult.y > 0.0f, expectValid);
+                if (expectValid)
+                {
+                    EXPECT_LE(std::abs(guideResult.y - inputW) / inputW, 0.0005f);
+                }
+                const bool mapped = samples[index].guideAndAniso.y > 0.5f;
+                EXPECT_LT(guideResult.z, mapped ? 0.025f : 1e-6f);
+
+                // Anisotropy and coat height/occlusion round-trips.
+                const Vec4  anisoCoat   = results[index * 5 + 4];
+                const float inputAniso  = samples[index].guideAndAniso.z;
+                const float expectAniso = inputAniso < 0.5f / 127.0f ? 0.0f : inputAniso;
+                EXPECT_NEAR(anisoCoat.x, expectAniso, 0.009f);
+                EXPECT_GT(anisoCoat.y, 0.9995f);
+                EXPECT_NEAR(anisoCoat.z, 0.015f, 0.002f);
+                EXPECT_NEAR(anisoCoat.w, 0.75f, 1.0f / 255.0f);
             }
         }
     }

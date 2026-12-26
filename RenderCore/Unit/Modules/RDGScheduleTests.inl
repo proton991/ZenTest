@@ -221,14 +221,14 @@ TEST_P(RDGScheduleTest, GraphicsBetweenComputeChainsDoesNotPreemptIndependentGra
 
 TEST_P(RDGScheduleTest, ResetAndComputeCoalesceWithoutMakingIndependentGraphicsWait)
 {
-    RenderGraph graph(device->GetRDGContext(), "voxel_shape");
+    RenderGraph graph(device->GetRDGContext(), "compute_shape");
     ASSERT_TRUE(graph.Begin());
     RDGResourceManager* resources = graph.GetResourceManager();
     const RDGTexture    volume    = resources->CreateTexture(LogicalTexture());
     const RDGBuffer     data      = resources->CreateBuffer(LogicalBuffer());
     AddScheduledBufferPass(graph, "independent_skybox", RHICommandContextType::eGraphics);
     graph.AddTransferPass("reset").SetQueuePreference(RDGQueuePreference::ePreferAsyncCompute).ClearTexture(volume, Color(0.f));
-    RDGComputePassDesc compute = IntentPass("voxel_compute");
+    RDGComputePassDesc compute = IntentPass("independent_compute");
     compute.SetQueuePreference(RDGQueuePreference::ePreferAsyncCompute);
     compute.BindStorageImage("image", volume);
     compute.BindStorageBuffer("write_buffer", data, RDGContentGuarantee::eProducedElements);

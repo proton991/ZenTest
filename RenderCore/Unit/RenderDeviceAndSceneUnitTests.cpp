@@ -728,6 +728,7 @@ TEST_F(RenderCoreTest, LightingCaptureRejectsInvalidTargetsAndRetriesWithoutCopy
     lighting.SetLightingCapture(nullptr, nullptr);
 
     EXPECT_FALSE(lighting.WasLightingCaptureRecorded());
+    lighting.Destroy();
 
     for (RHIBuffer* buffer : buffers)
     {

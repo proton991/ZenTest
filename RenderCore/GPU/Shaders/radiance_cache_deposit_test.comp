@@ -1,0 +1,42 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#ifdef ZEN_BUFFER_FLOAT_ATOMIC_ADD
+#extension GL_EXT_shader_atomic_float : require
+#endif
+
+#define ZEN_RADIANCE_CACHE_STORAGE_ONLY
+#define ZEN_RADIANCE_CACHE_DEPOSIT
+#include "GI/RadianceCache/HashGrid/hash_grid_common.glsl"
+#include "GI/RadianceCache/HashGrid/hash_grid_updates.glsl"
+
+layout(local_size_x = 64) in;
+
+struct DepositWorkItem
+{
+    uint key;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+    vec4 indirect;
+    vec4 outgoing;
+};
+
+layout(std430, set = 1, binding = 0) readonly buffer DepositWorkItems
+{
+    DepositWorkItem items[];
+};
+
+layout(push_constant) uniform DispatchInfo
+{
+    uint itemCount;
+};
+
+void main()
+{
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx < itemCount)
+    {
+        DepositWorkItem item = items[idx];
+        HashGridDepositSample(item.key, item.indirect.xyz, item.outgoing.xyz, item.pad0 != 0u);
+    }
+}

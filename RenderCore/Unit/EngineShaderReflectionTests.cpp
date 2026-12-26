@@ -5,7 +5,9 @@
 #include "Platform/FileSystem.h"
 #include <gtest/gtest.h>
 #include "AssetLib/Types.h"
-#include "ZenRender/Features/Shared/VoxelGI.h"
+#include "ZenRender/Features/Shared/GI.h"
+#include "ZenRender/Features/Shared/PerPixelGI.h"
+#include "ZenRender/Features/Shared/RadianceCache.h"
 #include "SceneGraph/Material.h"
 
 using namespace zen;
@@ -217,6 +219,10 @@ TEST(ShaderReflectionTests, TemporalReSTIRReadsHistoryAndWritesAnIndependentRese
     const RHIShaderGroupInfo temporal = ReflectStage(RHIShaderStage::eCompute, "GI/per_pixel_restir.comp.spv");
     ExpectWritable(temporal, "ReceiverReservoirs", false);
     ExpectWritable(temporal, "UpdatedReservoirs", true);
+    const RHIShaderGroupInfo spatial = ReflectStage(RHIShaderStage::eCompute, "GI/per_pixel_restir_spatial.comp.spv");
+    ExpectWritable(spatial, "ReceiverReservoirs", false);
+    EXPECT_EQ(FindBinding(spatial, "UpdatedReservoirs"), nullptr);
+    ExpectWritable(spatial, "diffuseBounce", true);
 }
 
 TEST(ShaderReflectionTests, GBufferKeepsTheFullSceneVertexStride)
@@ -375,7 +381,7 @@ RHIShaderStage ShippedShaderStage(const std::filesystem::path& source)
 // Walk the sources in each package so stale SPIR-V from deleted sources is ignored.
 void CheckShippedShaders(const std::filesystem::path& sources)
 {
-    std::error_code             error;
+    std::error_code                               error;
     std::filesystem::recursive_directory_iterator entry(sources, error);
     ASSERT_FALSE(error) << sources.string() << ": " << error.message();
     uint32_t checked = 0;
@@ -409,4 +415,139 @@ TEST(ShaderReflectionTests, ShippedShaderLayoutsRespectGlobalHeapContract)
 {
     CheckShippedShaders(ZEN_RENDER_SHADER_DIR);
     CheckShippedShaders(ZEN_APP_SHADER_DIR);
+}
+
+TEST(ShaderReflectionTests, RadianceCacheShaderABIAndVariantLayouts)
+{
+    // 1. Consumer shaders: readonly DiffuseCache @ set 1 binding 148, no DiffuseUpdates,
+    // specialization constant ID 12 (kUseDiffuseCache), and uPerPixelData @ set 1 binding 80 (48 B).
+    const char* consumers[] = {"GI/per_pixel_diffuse_shade.comp.spv", "GI/per_pixel_restir.comp.spv",
+                               "GI/per_pixel_specular_shade.comp.spv", "GI/per_pixel_specular_shade.comp.queued.spv",
+                               "GI/per_pixel_specular_last.comp.spv"};
+    for (const char* path : consumers)
+    {
+        SCOPED_TRACE(path);
+        const RHIShaderGroupInfo           info  = ReflectStage(RHIShaderStage::eCompute, path);
+        const RHIShaderResourceDescriptor* cache = FindBinding(info, "DiffuseCache");
+        ASSERT_NE(cache, nullptr);
+        EXPECT_EQ(cache->set, 1u);
+        EXPECT_EQ(cache->binding, 148u);
+        EXPECT_EQ(cache->type, RHIShaderResourceType::eStorageBuffer);
+        EXPECT_FALSE(cache->writable);
+        EXPECT_EQ(FindBinding(info, "DiffuseUpdates"), nullptr);
+
+        const RHIShaderResourceDescriptor* pixelData = FindBinding(info, "uPerPixelData");
+        ASSERT_NE(pixelData, nullptr);
+        EXPECT_EQ(pixelData->set, 1u);
+        EXPECT_EQ(pixelData->binding, 80u);
+        EXPECT_EQ(pixelData->blockSize, 48u);
+
+        bool hasCacheSpecId = false;
+        for (const RHIShaderSpecializationConstant& constant : info.specializationConstants)
+        {
+            if (constant.constantId == 12u)
+            {
+                hasCacheSpecId = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(hasCacheSpecId);
+
+        // Verify exact std140 member offsets of uPerPixelData via SPIRV-Reflect.
+        const HeapVector<uint8_t> code = platform::FileSystem::LoadSpvFile(path);
+        ASSERT_FALSE(code.empty());
+        SpvReflectShaderModule module{};
+        ASSERT_EQ(spvReflectCreateShaderModule(code.size(), code.data(), &module), SPV_REFLECT_RESULT_SUCCESS);
+        bool checkedPerPixelData = false;
+        for (uint32_t i = 0u; i < module.descriptor_binding_count; ++i)
+        {
+            const SpvReflectDescriptorBinding& binding = module.descriptor_bindings[i];
+            if (binding.set == 1u && binding.binding == 80u)
+            {
+                checkedPerPixelData = true;
+                EXPECT_EQ(binding.block.size, 48u);
+                ASSERT_EQ(binding.block.member_count, 6u);
+                EXPECT_EQ(binding.block.members[0].offset, 0u);  // residualEnvironment
+                EXPECT_EQ(binding.block.members[1].offset, 4u);  // gatherFlags
+                EXPECT_EQ(binding.block.members[2].offset, 8u);  // cacheStride
+                EXPECT_EQ(binding.block.members[3].offset, 12u); // unitsPerMeter
+                EXPECT_EQ(binding.block.members[4].offset, 16u); // environment
+                EXPECT_EQ(binding.block.members[5].offset, 32u); // orientation
+            }
+        }
+        EXPECT_TRUE(checkedPerPixelData);
+        spvReflectDestroyShaderModule(&module);
+    }
+
+    // Queued specular variants preserve neighboring set 1 bindings 151 and 152.
+    for (const char* path : {"GI/per_pixel_specular_shade.comp.queued.spv", "GI/per_pixel_specular_last.comp.spv"})
+    {
+        SCOPED_TRACE(path);
+        const RHIShaderGroupInfo           info     = ReflectStage(RHIShaderStage::eCompute, path);
+        const RHIShaderResourceDescriptor* dispatch = FindBinding(info, "ReflectionDispatch");
+        const RHIShaderResourceDescriptor* tasks    = FindBinding(info, "ReflectionTasks");
+        ASSERT_NE(dispatch, nullptr);
+        ASSERT_NE(tasks, nullptr);
+        EXPECT_EQ(dispatch->set, 1u);
+        EXPECT_EQ(dispatch->binding, 151u);
+        EXPECT_EQ(tasks->set, 1u);
+        EXPECT_EQ(tasks->binding, 152u);
+    }
+
+    // 2. HashGrid update (both CAS and native FP32 atomic variants, plus stream/omm):
+    // readonly DiffuseCache @ 148, writable DiffuseUpdates @ 149, readonly specularHits @ 150, uPerPixelData @ 80.
+    const char* updateVariants[] = {"GI/RadianceCache/HashGrid/hash_grid_update.comp.spv",
+                                    "GI/RadianceCache/HashGrid/hash_grid_update.comp.omm.spv",
+                                    "GI/RadianceCache/HashGrid/hash_grid_update.comp.stream.spv",
+                                    "GI/RadianceCache/HashGrid/hash_grid_update.comp.stream.omm.spv",
+                                    "GI/RadianceCache/HashGrid/hash_grid_update.comp.atomic.spv",
+                                    "GI/RadianceCache/HashGrid/hash_grid_update.comp.atomic.omm.spv",
+                                    "GI/RadianceCache/HashGrid/hash_grid_update.comp.atomic.stream.spv",
+                                    "GI/RadianceCache/HashGrid/hash_grid_update.comp.atomic.stream.omm.spv"};
+    for (const char* path : updateVariants)
+    {
+        SCOPED_TRACE(path);
+        const RHIShaderGroupInfo           info         = ReflectStage(RHIShaderStage::eCompute, path);
+        const RHIShaderResourceDescriptor* cache        = FindBinding(info, "DiffuseCache");
+        const RHIShaderResourceDescriptor* updates      = FindBinding(info, "DiffuseUpdates");
+        const RHIShaderResourceDescriptor* specularHits = FindBinding(info, "specularHits");
+        const RHIShaderResourceDescriptor* pixelData    = FindBinding(info, "uPerPixelData");
+        const RHIShaderResourceDescriptor* guides       = FindBinding(info, "uDirectionGuides");
+        ASSERT_NE(cache, nullptr);
+        ASSERT_NE(updates, nullptr);
+        ASSERT_NE(specularHits, nullptr);
+        ASSERT_NE(pixelData, nullptr);
+        ASSERT_NE(guides, nullptr);
+        EXPECT_EQ(cache->set, 1u);
+        EXPECT_EQ(cache->binding, 148u);
+        EXPECT_FALSE(cache->writable);
+        EXPECT_EQ(updates->set, 1u);
+        EXPECT_EQ(updates->binding, 149u);
+        EXPECT_TRUE(updates->writable);
+        EXPECT_EQ(specularHits->set, 1u);
+        EXPECT_EQ(specularHits->binding, 150u);
+        EXPECT_FALSE(specularHits->writable);
+        EXPECT_EQ(pixelData->set, 1u);
+        EXPECT_EQ(pixelData->binding, 80u);
+        EXPECT_EQ(pixelData->blockSize, 48u);
+        EXPECT_EQ(guides->blockSize, 20u * ZEN_GI_DIRECTION_GUIDES + 16u + 20u * ZEN_GI_LAMP_SLOTS
+                                         + 32u * ZEN_GI_EMISSIVE_GUIDES + 16u + 64u * (ZEN_GI_VIRTUAL_GUIDES + 1u));
+    }
+
+    // 3. HashGrid resolve: writable DiffuseCache @ 148, writable DiffuseUpdates @ 149, 12-byte push constants.
+    {
+        const char*                        path    = "GI/RadianceCache/HashGrid/hash_grid_resolve.comp.spv";
+        const RHIShaderGroupInfo           info    = ReflectStage(RHIShaderStage::eCompute, path);
+        const RHIShaderResourceDescriptor* cache   = FindBinding(info, "DiffuseCache");
+        const RHIShaderResourceDescriptor* updates = FindBinding(info, "DiffuseUpdates");
+        ASSERT_NE(cache, nullptr);
+        ASSERT_NE(updates, nullptr);
+        EXPECT_EQ(cache->set, 1u);
+        EXPECT_EQ(cache->binding, 148u);
+        EXPECT_TRUE(cache->writable);
+        EXPECT_EQ(updates->set, 1u);
+        EXPECT_EQ(updates->binding, 149u);
+        EXPECT_TRUE(updates->writable);
+        EXPECT_EQ(info.pushConstants.size, 3u * sizeof(uint32_t));
+    }
 }

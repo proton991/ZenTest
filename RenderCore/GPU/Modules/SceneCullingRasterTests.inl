@@ -35,19 +35,32 @@ void ClearUnusedSceneCullTargets(RenderGraph& graph, RHITexture* const (&targets
     }
 }
 
-void ReadSceneCullRasterTargets(RenderGraph&      graph,
-                                RHISampler*       sampler,
-                                RHITexture* const (&targets)[8],
-                                RHIBuffer*        packed,
-                                RHIBuffer*        readback)
+void ReadSceneCullRasterTargets(RenderGraph&           graph,
+                                RHISampler*            sampler,
+                                RHITexture* const      (&targets)[8],
+                                RHIBuffer*             packed,
+                                RHIBuffer*             readback,
+                                const GBufferTextures* surfaces = nullptr)
 {
     const NameID       names[] = {"normalMap",   "albedoMap", "materialMap", "emissionMap",
                                   "receiverMap", "motionMap", "positionMap", "depthMap"};
     RDGComputePassDesc pass;
     pass.SetShaderProgramName("SceneGBufferReadbackSP");
-    for (uint32_t index = 0; index < 8; ++index)
+    if (surfaces)
     {
-        pass.BindSampledTexture(names[index], sampler, targets[index]->GetDefaultView());
+        const RDGTexture inputs[] = {surfaces->normal,   surfaces->albedo, surfaces->roughness, surfaces->emissiveOcclusion,
+                                     surfaces->receiver, surfaces->motion, surfaces->position,  surfaces->depth};
+        for (uint32_t index = 0; index < 8; ++index)
+        {
+            pass.BindSampledTexture(names[index], sampler, inputs[index]);
+        }
+    }
+    else
+    {
+        for (uint32_t index = 0; index < 8; ++index)
+        {
+            pass.BindSampledTexture(names[index], sampler, targets[index]->GetDefaultView());
+        }
     }
     pass.BindStorageBuffer("GBufferPixels", packed, RDGContentGuarantee::eFullWrite);
     const uint32_t groupsX = (targets[0]->GetWidth() + 7) / 8;
@@ -430,7 +443,7 @@ TEST_P(RasterComputeGPUTest, CulledGBufferMatchesDirectOpaqueMaskedAndHybridRece
     drawData.Destroy(*device);
 }
 
-TEST_P(RasterComputeGPUTest, CulledGBufferKeepsFirstMaterialUseForCoplanarDraws)
+TEST_P(RasterComputeGPUTest, CoplanarGBufferMatchesDeferredAndForwardDepthWinners)
 {
     device->GetShaderProgramManager().StoreProgram(
         ZEN_NEW() ComputeFileSP(device, "SceneGBufferReadbackSP", "Tests/scene_gbuffer_readback.comp.spv"));
@@ -446,24 +459,33 @@ TEST_P(RasterComputeGPUTest, CulledGBufferKeepsFirstMaterialUseForCoplanarDraws)
         vertex.color   = Vec4(1);
     }
     HeapVector<sg::Material*> materials;
-    for (uint32_t index = 0; index < 2; ++index)
+    for (uint32_t index = 0; index < 4; ++index)
     {
         UniquePtr<sg::Material> material    = MakeUnique<sg::Material>("coplanar material");
         material->index                     = index;
         material->data.baseColorFactor      = Vec4(float(index + 1) / 16, .25f, .5f, 1);
         material->data.materialProperties.z = 1;
+        if (index == 3)
+        {
+            // The final cutout must leave the opaque winner underneath it.
+            material->data.baseColorFactor.a   = 0.0f;
+            material->data.surfaceProperties.y = static_cast<float>(sg::AlphaMode::Mask);
+            material->data.surfaceProperties.x = 0.5f;
+        }
         materials.push_back(material.Get());
         source.AddComponent(std::move(material));
     }
     // With an eLess depth test the first draw wins, and the higher material index is authored first.
-    const uint32_t                  authoredMaterials[] = {1, 0};
+    // Grouping by first material use would move the second 0 before 2.
+    const uint32_t                  authoredMaterials[] = {1, 0, 2, 0, 3};
     HeapVector<UniquePtr<sg::Node>> nodes;
-    for (uint32_t index = 0; index < 2; ++index)
+    for (uint32_t index = 0; index < std::size(authoredMaterials); ++index)
     {
         UniquePtr<sg::SubMesh> primitive = MakeUnique<sg::SubMesh>("coplanar triangle", 0, 3, 3);
         primitive->SetMaterial(authoredMaterials[index], materials[authoredMaterials[index]]);
         UniquePtr<sg::Mesh> mesh = MakeUnique<sg::Mesh>("coplanar mesh");
         mesh->AddSubMesh(primitive.Get());
+        mesh->SetAABB(Vec3(-.4f, -.35f, 0), Vec3(.4f, .4f, 0));
         UniquePtr<sg::Node> node = MakeUnique<sg::Node>(index, "coplanar instance");
         node->AddComponent(mesh.Get());
         node->SetData(index, glm::translate(Mat4(1), Vec3(0, 0, -3)));
@@ -493,23 +515,40 @@ TEST_P(RasterComputeGPUTest, CulledGBufferKeepsFirstMaterialUseForCoplanarDraws)
     RHIBuffer* readback = Buffer(SceneCullCaptureBytes, RHIBufferAllocateType::eCPURead);
     ASSERT_NE(packed, nullptr);
     ASSERT_NE(readback, nullptr);
-    SceneCullingDrawCache drawData;
-    for (uint32_t indirect = 0; indirect < 2; ++indirect)
+    DeferredLightingRenderer renderer(device);
+    renderer.Init();
+    const RenderView view{targets[1], targets[7], 129, 97};
+    for (uint32_t mode = 0; mode < 4; ++mode)
     {
-        SCOPED_TRACE(indirect);
+        const bool hybrid = mode >= 2;
+        if (mode == 2)
+        {
+            sg::MaterialData full     = scene.GetMaterialsData()[2];
+            full.materialProperties.w = 1.0f;
+            ASSERT_TRUE(scene.UpdateMaterial(2, full));
+            ASSERT_TRUE(scene.CommitGeometryUpdates());
+        }
+        renderer.SetGPUCullingEnabled((mode & 1u) != 0);
+        SCOPED_TRACE(mode);
         RenderGraph graph(device->GetRDGContext(), "SceneCullingCoplanarOrder");
         ASSERT_TRUE(graph.Begin());
-        RDGGraphicsPassDesc pass = SceneCullRasterPass(scene, sampler, targets, false);
-        ClearUnusedSceneCullTargets(graph, targets);
-        if (indirect != 0)
+        const GBufferDraws draws    = SceneCullingFeature::Cull(graph, renderer, scene, view, hybrid);
+        GBufferTextures    surfaces = GBufferFeature::Draw(graph, renderer, scene, view, draws);
+        RDGTextureDesc     emission;
+        ASSERT_TRUE(graph.GetResourceManager()->GetTextureDesc(surfaces.emissiveOcclusion, emission));
+        EXPECT_EQ(emission.texFormat.format, DataFormat::eR16G16B16A16SFloat);
+        if ((mode & 1u) != 0)
         {
-            ASSERT_EQ(AddCulledGBufferPass(*device, drawData, graph, pass, scene).status, SceneCullingStatus::eCulled);
+            ASSERT_EQ(renderer.GetGPUCullingStatus().status, SceneCullingStatus::eCulled);
         }
-        else
+        if (!hybrid)
         {
-            AddGBufferPass(graph, std::move(pass), scene);
+            ClearUnusedSceneCullTargets(graph, targets);
+            surfaces.receiver = graph.GetResourceManager()->ImportTexture(targets[4]);
+            surfaces.motion   = graph.GetResourceManager()->ImportTexture(targets[5]);
+            surfaces.position = graph.GetResourceManager()->ImportTexture(targets[6]);
         }
-        ReadSceneCullRasterTargets(graph, sampler, targets, packed, readback);
+        ReadSceneCullRasterTargets(graph, sampler, targets, packed, readback, &surfaces);
         ASSERT_TRUE(graph.End());
         ASSERT_TRUE(device->ExecuteRenderGraph(graph)) << graph.GetResult().message;
         device->FlushRHIThread();
@@ -522,10 +561,16 @@ TEST_P(RasterComputeGPUTest, CulledGBufferKeepsFirstMaterialUseForCoplanarDraws)
             if (albedo.w > 0)
             {
                 ++visiblePixels;
-                EXPECT_EQ(static_cast<uint32_t>(std::round(albedo.x * 16)), authoredMaterials[0] + 1);
+                const uint32_t winner = hybrid ? 3u : 0u;
+                ASSERT_EQ(static_cast<uint32_t>(std::round(albedo.x * 16)), authoredMaterials[winner] + 1);
+                if (hybrid)
+                {
+                    ASSERT_EQ(pixels[index + 4].y >> 1u, winner + 1u);
+                }
             }
         }
         EXPECT_GT(visiblePixels, 100u);
+        renderer.OnRenderGraphExecuted(RenderFrameResult::eSubmitted);
     }
-    drawData.Destroy(*device);
+    renderer.Destroy();
 }

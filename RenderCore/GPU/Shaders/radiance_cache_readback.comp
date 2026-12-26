@@ -1,0 +1,38 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "ZenRender/Features/Shared/RadianceCache.h"
+
+layout(local_size_x = 1) in;
+
+layout(std430, set = 1, binding = 0) readonly buffer DiffuseCache
+{
+    uint  keys[ZEN_GI_CACHE_SLOTS];
+    uvec4 values[ZEN_GI_CACHE_SLOTS];
+    uint  meta[ZEN_GI_CACHE_SLOTS];
+};
+
+layout(std430, set = 1, binding = 1) writeonly buffer ReadbackSlot
+{
+    uint  outKey;
+    uint  outMeta;
+    uint  outPad0;
+    uint  outPad1;
+    uvec4 outValue;
+};
+
+layout(push_constant) uniform ReadSlot
+{
+    uint slot;
+};
+
+void main()
+{
+    if (gl_GlobalInvocationID.x == 0u && slot < ZEN_GI_CACHE_SLOTS)
+    {
+        outKey   = keys[slot];
+        outMeta  = meta[slot];
+        outPad0  = 0u;
+        outPad1  = 0u;
+        outValue = values[slot];
+    }
+}

@@ -249,6 +249,10 @@ void RenderCoreEnvironmentTest::SetUp()
 {
     InitializeDevice(&viewport);
     server = MakeUnique<RendererServer>(*device);
+    // Submit renderer initialization separately so scene upload assertions see only scene copies.
+    ASSERT_TRUE(device->GetUploadQueue()->Flush());
+    rhi->graphics.textureCopies.clear();
+    rhi->transfer.textureCopies.clear();
 }
 
 void RenderCoreEnvironmentTest::TearDown()
@@ -291,16 +295,16 @@ RenderScene::RenderScene(RenderDevice* device, const SceneData& data) :
             m_indexBuffers.Update(*device, data.pIndices, data.numIndices * uint32_t(sizeof(uint32_t)), "fixture_indices"));
     }
     sceneInputs.textureOwner = nullptr;
-    m_voxelBounds            = m_pScene->GetAABB();
+    m_sceneBounds            = m_pScene->GetAABB();
 
     m_instanceTriangleRanges = sceneInputs.triangleRanges;
     m_nodesData.resize(m_instanceTriangleRanges.size());
     for (size_t index = 0; index < m_instanceTriangleRanges.size(); ++index)
     {
-        m_voxelTriangleCount           += m_instanceTriangleRanges[index].triangleCount;
+        m_triangleRecordCount          += m_instanceTriangleRanges[index].triangleCount;
         m_nodesData[index].modelMatrix  = Mat4(1);
     }
-    m_pVoxelTriangleBuffer = m_voxelTriangleCount == 0 ? nullptr : sceneInputs.indices;
+    m_pTriangleRecordBuffer = m_triangleRecordCount == 0 ? nullptr : sceneInputs.indices;
 
     if (!sceneInputs.materialsData.empty())
     {
@@ -334,9 +338,9 @@ bool RenderScene::Update()
 
 void RenderScene::PrepareBuffers() {}
 
-bool RenderScene::PrepareVoxelTriangles()
+bool RenderScene::PrepareTriangleRecords()
 {
-    return SceneResources::PrepareVoxelTriangles();
+    return SceneResources::PrepareTriangleRecords();
 }
 
 RHIBuffer* RenderScene::GetIndexBuffer() const

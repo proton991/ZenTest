@@ -11,7 +11,7 @@ namespace zen::ui
 {
 namespace
 {
-using Provider = rc::VoxelGISettings::RayProvider;
+using Provider = rc::GISettings::RayProvider;
 
 } // namespace
 
@@ -47,12 +47,12 @@ protected:
         ImGui::DestroyContext(context);
     }
 
-    std::string Draw(rc::VoxelGIRuntimeSettings&       settings,
-                     bool                              hardwareReady,
-                     const char*                       reason     = "ray queries unsupported",
-                     const rc::VoxelGIRuntimeSettings* effective  = nullptr,
-                     bool                              temporalAA = false,
-                     const char*                       activate   = nullptr)
+    std::string Draw(rc::GIRuntimeSettings&       settings,
+                     bool                         hardwareReady,
+                     const char*                  reason     = "ray queries unsupported",
+                     const rc::GIRuntimeSettings* effective  = nullptr,
+                     bool                         temporalAA = false,
+                     const char*                  activate   = nullptr)
     {
         GIControlsContext controls;
         controls.temporalAA         = temporalAA;
@@ -79,12 +79,12 @@ protected:
         return text;
     }
 
-    std::string Draw(rc::VoxelGISettings& cone, bool hardwareReady, const char* reason = "ray queries unsupported")
+    std::string Draw(rc::GISettings& lighting, bool hardwareReady, const char* reason = "ray queries unsupported")
     {
-        rc::VoxelGIRuntimeSettings settings;
-        settings.cone          = cone;
+        rc::GIRuntimeSettings settings;
+        settings.lighting      = lighting;
         const std::string text = Draw(settings, hardwareReady, reason);
-        cone                   = settings.cone;
+        lighting               = settings.lighting;
         return text;
     }
 
@@ -101,7 +101,7 @@ TEST_F(LightingBackendControlsTest, SceneStatusReportsReadiness)
 
 TEST_F(LightingBackendControlsTest, PerPixelOnlyOffersNRDAndKeepsReuseSeparate)
 {
-    rc::VoxelGISettings settings;
+    rc::GISettings settings;
     settings.restirGI      = true;
     settings.restirHistory = true;
     const std::string text = Draw(settings, true);

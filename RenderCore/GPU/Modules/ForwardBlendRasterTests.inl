@@ -489,6 +489,16 @@ TEST_P(RasterComputeGPUTest, ForwardDrawCacheTracksCommittedSceneAndViewChanges)
             EXPECT_FALSE(cache.hasBlend);
             EXPECT_FALSE(cache.Update(scene, identity));
 
+            EXPECT_TRUE(cache.hasBasicOpaque);
+            EXPECT_FALSE(cache.hasFullOpaque);
+            material.clearcoatSheenSpecular.x = .5f;
+            ASSERT_TRUE(scene.UpdateMaterial(0, material));
+            ASSERT_TRUE(scene.CommitGeometryUpdates());
+            ASSERT_TRUE(cache.Update(scene, identity));
+            EXPECT_FALSE(cache.hasBasicOpaque);
+            EXPECT_TRUE(cache.hasFullOpaque);
+
+            material.clearcoatSheenSpecular.x = 0.0f;
             material.sheenColorTransmission.w = .5f;
             ASSERT_TRUE(scene.UpdateMaterial(0, material));
             ASSERT_TRUE(scene.CommitGeometryUpdates());

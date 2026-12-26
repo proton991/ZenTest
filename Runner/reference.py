@@ -873,6 +873,7 @@ def render_mitsuba_reference(
     height: int,
     spp: int = 1024,
     max_depth: int = 12,
+    terminal_delta_lights: bool = False,
     skip_nodes: set[str] | None = None,
 ) -> np.ndarray:
     """Render an independent converged CUDA Mitsuba 3 linear RGB float32 reference [H, W, 3]."""
@@ -1090,6 +1091,7 @@ def render_mitsuba_reference(
     scene_dict['integrator'] = {
         'type': 'gltf_volpath',
         'max_depth': int(max_depth),
+        'terminal_delta_lights': terminal_delta_lights,
     }
     scene = mi.load_dict(scene_dict)
     rendered = mi.render(scene, spp=int(spp))
@@ -1126,7 +1128,7 @@ def compute_reference_key(gltf_path: Path, setup: dict[str, Any], spp: int, widt
         'binSHA256': file_sha256(bin_p) if bin_p.is_file() else None,
         'envSHA256': file_sha256(env_p) if env_p and env_p.is_file() else None,
         'setupKeySHA256': json_sha256(canonical_setup),
-        'mitsubaExporterVersion': 15,
+        'mitsubaExporterVersion': 17,
     }
 
 
@@ -1141,6 +1143,8 @@ def get_or_build_reference(
     width: int,
     height: int,
     spp: int = 1024,
+    max_depth: int = 12,
+    terminal_delta_lights: bool = False,
     force: bool = False,
     skip_nodes: set[str] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
@@ -1150,6 +1154,8 @@ def get_or_build_reference(
     lin_path = entry_dir / 'ref_linear.npy'
     png_path = entry_dir / 'ref_srgb.png'
     expected_key = compute_reference_key(gltf_path, setup, spp, width, height)
+    if max_depth != 12 or terminal_delta_lights:
+        expected_key.update(maxDepth=max_depth, terminalDeltaLights=terminal_delta_lights)
 
     if not force and meta_path.is_file() and lin_path.is_file() and png_path.is_file():
         try:
@@ -1164,7 +1170,8 @@ def get_or_build_reference(
 
     entry_dir.mkdir(parents=True, exist_ok=True)
     linear = render_mitsuba_reference(
-        gltf_path, setup, width=width, height=height, spp=spp, max_depth=12, skip_nodes=skip_nodes
+        gltf_path, setup, width=width, height=height, spp=spp, max_depth=max_depth,
+        terminal_delta_lights=terminal_delta_lights, skip_nodes=skip_nodes,
     )
     srgb_u8 = reinhard_to_srgb_u8(linear)
     extra_meta: dict[str, Any] = {'oracle': 'mitsuba_cuda', 'spp': int(spp)}

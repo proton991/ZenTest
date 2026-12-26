@@ -71,7 +71,7 @@ bool Frame(rc::RenderDevice& device, EditorController& editor, bool processPicks
 }
 
 // Image and GI-state checks need the completed cold preparation. Responsiveness
-// tests use Frame directly so they can inspect the initial voxel GI preview.
+// tests use Frame directly so they can inspect the initial ray-traced GI preview.
 HeapVector<uint8_t> ReadScenePixels(rc::RenderDevice& device, RHITexture* image)
 {
     device.WaitForPreviousFrames();

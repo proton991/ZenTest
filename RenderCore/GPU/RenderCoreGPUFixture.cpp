@@ -293,7 +293,8 @@ void RayQueryIntegrationTest::CheckSceneHits(RenderScene&   scene,
                                              SceneRayQuery& queries,
                                              float          dynamicDistance,
                                              bool           rawIntersection,
-                                             float          staticDistance)
+                                             float          staticDistance,
+                                             uint32_t       expectedQueries)
 {
     RenderGraph&                     graph = *device->GetCurrentFrameRDG();
     RHIFlags<RHIBufferUsageFlagBits> usage;
@@ -331,7 +332,7 @@ void RayQueryIntegrationTest::CheckSceneHits(RenderScene&   scene,
     const bool succeeded = device->ExecuteRenderGraph(graph);
     queries.OnRenderGraphExecuted(succeeded ? RenderFrameResult::eSubmitted : RenderFrameResult::eFailed);
     ASSERT_TRUE(succeeded);
-    CheckQueryQueue(graph);
+    CheckQueryQueue(graph, expectedQueries);
     device->WaitForIdle();
     const Vec4* result = reinterpret_cast<const Vec4*>(readback->Map());
     EXPECT_NEAR(result[0].x, dynamicDistance, 1e-5f);

@@ -1,4 +1,4 @@
-TEST_F(RenderCoreTest, VoxelDrawRecordsIncludeBlendAndTransmissionWithoutChangingReceiverCoverage)
+TEST_F(RenderCoreTest, SceneDrawRecordsIncludeBlendAndTransmissionWithoutChangingReceiverCoverage)
 {
     sg::Scene                           source;
     HeapVector<UniquePtr<sg::Material>> materials;
@@ -122,7 +122,7 @@ TEST_F(RenderCoreTest, DistanceFieldDerivedCapacitiesFitNativeAllocationBudget)
     StreamedScene scene(device, data);
     // This fixture injects GPU records without scene nodes; retain its authored synthetic bounds.
     source.GetAABB() = sg::AABB(Vec3(-1), Vec3(1));
-    ASSERT_EQ(scene.GetVoxelTriangleCount(), 25700u);
+    ASSERT_EQ(scene.GetTriangleRecordCount(), 25700u);
     DistanceFieldSceneSettings settings;
     settings.cellsPerAxis       = 4;
     settings.atlasTexelsPerAxis = 8;

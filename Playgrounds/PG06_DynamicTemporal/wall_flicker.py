@@ -1,4 +1,4 @@
-"""Matched-camera temporal regressions on the material wall and NewSponza's lit brickwork."""
+"""Matched-camera temporal regressions on the material wall, NewSponza and Bistro Interior."""
 
 import math
 import os
@@ -28,16 +28,15 @@ STATIC_PAIRS = [(f, f + 1) for f in (*range(1, 12), *range(61, 73))]
 MOVING_PAIRS = [(f, 72 - f) for f in range(13, 36)]
 
 
-def _sponza_setup(cache, eye, target):
-    # The large Intel NewSponza asset is installed separately. The editor records its original source here.
-    location = ZEN_ENGINE_ROOT / 'Cache/SceneAssets/NewSponza_Main_glTF_003/source.json'
-    source = os.environ.get('ZENTEST_SPONZA_GLTF') or (read_json(location)['source'] if location.is_file() else '')
+def _external_scene(name, variable):
+    location = ZEN_ENGINE_ROOT / 'Cache/SceneAssets' / name / 'source.json'
+    source = os.environ.get(variable) or (read_json(location)['source'] if location.is_file() else '')
     if not source or not Path(source).is_file():
-        raise FileNotFoundError('Install NewSponza_Main_glTF_003 or set ZENTEST_SPONZA_GLTF to its original glTF.')
-    source = Path(source).resolve()
-    scene = read_json(source)
-    center = np.array([1.8778648, 8.813047, 2.4809227])
-    scale = .027588582
+        raise FileNotFoundError(f'Install {name} or set {variable} to its original glTF.')
+    return Path(source).resolve()
+
+
+def _root_lights(scene, center, scale):
     definitions = scene['extensions']['KHR_lights_punctual']['lights']
     lights = []
     # The published scene places its punctual lights on root nodes.
@@ -57,6 +56,15 @@ def _sponza_setup(cache, eye, target):
         )
         entry['origin'] = 0
         lights.append(entry)
+    return lights
+
+
+def _sponza_setup(cache, eye, target):
+    source = _external_scene('NewSponza_Main_glTF_003', 'ZENTEST_SPONZA_GLTF')
+    scene = read_json(source)
+    center = np.array([1.8778648, 8.813047, 2.4809227])
+    scale = .027588582
+    lights = _root_lights(scene, center, scale)
     if len(lights) != 24 or lights[2]['light']['type'] != 1:
         raise ValueError('Expected the original NewSponza scene with 24 lights and point light 3.')
     lights[2]['light']['intensity'] = 1.0
@@ -75,11 +83,15 @@ def _sponza_setup(cache, eye, target):
 def _measure(view, setup, prefix):
     frames = sorted({f for pair in STATIC_PAIRS + MOVING_PAIRS for f in pair})
     luminance, poses = {}, {}
+    # Rec. 709 coefficients have four decimal places. Subtract in those exact
+    # units so a two-code RGB step stays exactly two at any starting brightness.
+    luma_scale = 10_000
+    weights = np.rint(LUMA_WEIGHTS * luma_scale).astype(np.int32)
     for f in frames:
         rgb, _, meta = load_capture_pair(Path(f'{prefix}.frame-{f}.ppm'))
         if rgb.shape != (540, 960, 3) or meta['backend'] != 'hardware':
             raise ValueError(f'Unexpected wall-flicker capture at frame {f}')
-        luminance[f] = rgb @ np.asarray(LUMA_WEIGHTS, dtype=np.float32)
+        luminance[f] = rgb @ weights
         poses[f] = tuple(meta['projectionViewBits'])
     if len({poses[f] for f, _ in MOVING_PAIRS}) != len(MOVING_PAIRS):
         raise ValueError('Camera did not visit every distinct moving pose.')
@@ -113,7 +125,7 @@ def _measure(view, setup, prefix):
         for a, b in pairs:
             if poses[a] != poses[b]:
                 raise ValueError(f'{view} frames {a} and {b} have different camera projections.')
-            diff = np.abs(luminance[a] - luminance[b])
+            diff = np.abs(luminance[a] - luminance[b]) / luma_scale
             for name, mask in regions(poses[a]).items():
                 patches = np.where(mask, diff, 0).reshape(90, 6, 160, 6).mean(axis=(1, 3))
                 peak = float(patches.max())
@@ -138,8 +150,66 @@ def _native_pixels(prefix, frame):
     rgb, _, meta = load_capture_pair(Path(f'{prefix}.frame-{frame}.ppm'))
     if (rgb.shape != (1080, 1920, 3) or (meta['framebufferWidth'], meta['framebufferHeight']) != (1920, 1080)
             or meta['backend'] != 'hardware'):
-        raise ValueError(f'Unexpected native Sponza capture at frame {frame}')
+        raise ValueError(f'Unexpected native capture at frame {frame}')
     return rgb, meta
+
+
+def run_bistro_turn(directory, cache, exe):
+    """Measure newly revealed lighting on the first return frame, before history settles."""
+    directory.mkdir(exist_ok=True)
+    source = _external_scene('BistroInterior', 'ZENTEST_BISTRO_INTERIOR_GLTF')
+    center = np.array([5.75026985, 3.86893737, -4.23562188])
+    scale = .05151347005668151
+    lights = _root_lights(read_json(source), center, scale)
+    if len(lights) != 4 or any(entry['light']['type'] != 1 for entry in lights):
+        raise ValueError('Expected the original Bistro Interior with four ceiling lights.')
+    package = cook_gltf(source, cache / 'bistro_interior.zenasset', profile='desktop')
+    eye = [-.14751625, -.12834539, .03743434]
+    target = [1.0841439, -.17648153, -.4815554]
+    setup = make_base_setup(gltf_path=source, package_path=package, norm_center=center.tolist(), norm_scale=scale,
+                            env_path=KLOOFENDAL_HDR, eye=eye, target=target, lights=lights,
+                            width=1920, height=1080, fov_degrees=70.)
+    setup['processingProfile'] = 'desktop'
+    setup['rendering']['gi']['optimal'] = True
+    setup_path, path, prefix = directory / 'interior.zenrender', directory / 'camera.json', directory / 'color'
+    write_json(setup_path, setup)
+    keys = []
+    x, y, z = np.subtract(target, eye)
+    for frame, yaw in [(1, 0), (6, 0), (14, -55), (24, -55), (40, 55), (50, 55), (58, 0)]:
+        c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        keys.append(dict(frame=frame, eye=eye, target=np.add(eye, [c * x + s * z, y, c * z - s * x]).tolist()))
+    write_json(path, {'keys': keys})
+    command = run_zenapp([f'--setup={setup_path}', f'--camera-path={path}', '--frames=58', '--warmup-frames=128',
+                          '--fixed-step', '--windowed', '--vsync=0', '--no-ui', '--async-compute=0', '--backend=hardware',
+                          '--gi-denoiser=reblur', '--taa=0', f'--capture={prefix}', '--capture-frames=6,24,50,58'],
+                         directory / 'zenapp.log', exe=exe)
+    before, first = _native_pixels(prefix, 6)
+    _, left = _native_pixels(prefix, 24)
+    _, right = _native_pixels(prefix, 50)
+    after, last = _native_pixels(prefix, 58)
+    poses = {tuple(m['projectionViewBits']) for m in (first, left, right)}
+    if len(poses) != 3 or first['projectionViewBits'] != last['projectionViewBits']:
+        raise ValueError('Bistro sweep did not turn both ways and return to the held pose.')
+    if not all(m['reblur'] and m['perPixelSamples'] == 1 and not m['temporalAAResolved']
+               and m['historyResetReason'] == 'none' for m in (first, left, right, last)):
+        raise ValueError('Bistro sweep requires continuous one-sample REBLUR history with TAA off.')
+    delta = (after.astype(np.float32) - before) @ np.asarray(LUMA_WEIGHTS, dtype=np.float32)
+    # Count isolated flashes over the whole image and coherent shifts in 16x16 patches.
+    # Signed patch means cancel uncorrelated grain. Include the partial bottom row.
+    fraction = float(np.mean(np.abs(delta) > 20))
+    rows = np.add.reduceat(delta, np.arange(0, 1080, 16), axis=0)
+    rows[:-1] /= 16
+    rows[-1] /= 8
+    peak = float(np.abs(rows.reshape(len(rows), -1, 16).mean(axis=2)).max())
+    failed = [name for name, value, limit in [('flash_fraction', fraction, .001), ('patch_shift', peak, 16.)]
+              if value > limit]
+    check = dict(name='bistro_interior_turn', view='bistro_interior_turn', env='kloofendal_sun',
+                 oracle='temporal', passed=not failed, failed_checks=failed,
+                 flash_fraction=fraction, patch_shift_8bit=peak,
+                 summary=f'110° return, {fraction:.3%} above 20/255 (limit 0.1%), patch {peak:.1f}/255 (limit 16)')
+    provenance = build_provenance(exe, setup_path, [command], last)
+    provenance['cameraPathSHA256'] = file_sha256(path)
+    return check, provenance
 
 
 def _native_wall_pixels(prefix, frame):

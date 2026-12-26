@@ -229,7 +229,8 @@ def run_zenapp(arguments: list[str], log_path: Path, exe: Path = DEFAULT_ZENAPP,
     log_path.parent.mkdir(parents=True, exist_ok=True)
     write_json(str(log_path) + '.command.json', command)
 
-    env = dict(os.environ, DISABLE_RTSS_LAYER='1', VK_LOADER_LAYERS_DISABLE='VK_LAYER_RTSS')
+    env = dict(os.environ, DISABLE_RTSS_LAYER='1')
+    env.setdefault('VK_LOADER_LAYERS_DISABLE', 'VK_LAYER_RTSS')
     with log_path.open('w', encoding='utf-8', errors='replace') as stream:
         proc = subprocess.run(
             command,
@@ -328,7 +329,6 @@ def make_base_setup(
                     'specularOcclusion': True,
                     'reflections': 2,
                     'indirectIntensity': 1.0,
-                    'normalBiasVoxels': 1.5,
                     'shadows': True,
                     'rtShadows': True,
                     'analyticLighting': True,

@@ -26,9 +26,9 @@ def _card_x(frame):
     return float(np.interp(frame, [16, 24, 40], [18, 66, 18]))
 
 
-def _pan(frame):
-    # Each step sweeps three eighths of a pixel on the window plane.
-    return float(np.interp(frame, [48, 56, 64, 128, 129, 130], [0, 3, 0, 0, 150, 0]))
+def _pan(frame, scale=1):
+    # Each step sweeps three eighths of a pixel on the window plane regardless of resolution.
+    return float(np.interp(frame, [48, 56, 64, 128, 129, 130], [0, 3.0 / scale, 0, 0, 150, 0]))
 
 
 def _rect(x, y, w, h):
@@ -65,7 +65,11 @@ def generate_motion(out: Path, sky: Path, force: bool):
     # The source mask provides an independent area target at every sampling phase.
     leaf_area = 88**2 * float(np.mean(materials[leaves]['base_image'][..., 3] >= .5))
     camera = [
-        dict(frame=f, eye=to_normalized([_pan(f), 0, 216], norm), target=to_normalized([_pan(f), 0, 0], norm))
+        dict(frame=f, eye=to_normalized([_pan(f, 1), 0, 216], norm), target=to_normalized([_pan(f, 1), 0, 0], norm))
+        for f in (1, 48, 56, 64, 128, 129, 130)
+    ]
+    camera_1080p = [
+        dict(frame=f, eye=to_normalized([_pan(f, 5), 0, 216], norm), target=to_normalized([_pan(f, 5), 0, 0], norm))
         for f in (1, 48, 56, 64, 128, 129, 130)
     ]
     keys = [dict(frame=f, position=to_normalized([_card_x(f), 30, 108], norm)) for f in (1, *range(17, 41))]
@@ -75,17 +79,25 @@ def generate_motion(out: Path, sky: Path, force: bool):
         eye=camera[0]['eye'], target=camera[0]['target'], width=WIDTH, height=HEIGHT,
         fov_degrees=math.degrees(2 * math.atan(.5)),
     )
+    setup_1080p = make_base_setup(
+        gltf_path=gltf, package_path=pkg, norm_center=norm['center'], norm_scale=norm['scale'],
+        env_path=sky, env_lighting=False, env_skybox=False, lights=[],
+        eye=camera_1080p[0]['eye'], target=camera_1080p[0]['target'], width=WIDTH * 5, height=HEIGHT * 5,
+        fov_degrees=math.degrees(2 * math.atan(.5)),
+    )
     return dict(
         setup=str(write_json(out / 'reflection_motion.zenrender', setup)),
         camera=str(write_json(out / 'reflection_camera.json', {'keys': camera})),
+        setup_1080p=str(write_json(out / 'reflection_motion_1080p.zenrender', setup_1080p)),
+        camera_1080p=str(write_json(out / 'reflection_camera_1080p.json', {'keys': camera_1080p})),
         scene=str(write_json(out / 'reflection_card.json', dict(target='instance', index=card, keys=keys))),
         origin=to_normalized([0, 0, 0], norm),
         leaf_area=leaf_area,
     )
 
 
-def _edge(profile, center, width):
-    x = np.arange(WIDTH) + .5
+def _edge(profile, center, width, image_width=WIDTH):
+    x = np.arange(image_width) + .5
     area = profile.sum()
     distance = np.abs(x - center)
     return dict(
@@ -95,9 +107,10 @@ def _edge(profile, center, width):
     )
 
 
-def _load_frame(prefix, f, taa, keyframe):
+def _load_frame(prefix, f, taa, keyframe, width=WIDTH, height=HEIGHT):
     rgb, linear, meta = load_capture_pair(Path(f'{prefix}.frame-{f}.ppm'))
-    expected = dict(width=WIDTH, height=HEIGHT, framebufferWidth=WIDTH, framebufferHeight=HEIGHT,
+    expected = dict(width=width, height=height, framebufferWidth=width, framebufferHeight=height,
+                    giWidth=width, giHeight=height, perPixelSamples=1,
                     fullscreen=False, backend='hardware', giMethod='per-pixel-diffuse', tierFallback='',
                     reblur=True, temporalAAResolved=taa, sceneFrames=f, giSamplingFrame=f - 1,
                     scenePathKeyFrame=keyframe)
@@ -107,24 +120,28 @@ def _load_frame(prefix, f, taa, keyframe):
     return rgb, linear, meta
 
 
-def _measure(prefix, frames, taa, scenario):
+def _measure(prefix, frames, taa, scenario, scale=1):
+    width, height = WIDTH * scale, HEIGHT * scale
+    view_name = 'reflection_motion' if scale == 1 else f'reflection_motion_{height}p'
+    check_name = f'moving_reflection_taa_{int(taa)}' if scale == 1 else f'moving_reflection_{height}p_taa_{int(taa)}'
     samples = {}
     for f in frames:
-        rgb, linear, meta = _load_frame(prefix, f, taa, 1 if f <= 16 else min(f, 40))
+        rgb, linear, meta = _load_frame(prefix, f, taa, 1 if f <= 16 else min(f, 40), width=width, height=height)
         if linear is None or not np.isfinite(linear).all():
             raise ValueError(f'Missing or nonfinite linear capture in {prefix} frame {f}')
         projection = np.asarray(meta['projectionViewBits'], dtype=np.uint32).view(np.float32).reshape(4, 4)
         clip = np.array([*scenario['origin'], 1]) @ projection
-        if not np.isclose(clip[0] / clip[3] * WIDTH / 2, -_pan(f), atol=.001):
+        pan = _pan(f, scale)
+        if not np.isclose(clip[0] / clip[3] * width / 2, -pan * scale, atol=.005 * scale):
             raise ValueError(f'Camera departed from replay in {prefix} frame {f}')
         # Compare the post-GI scene-linear signal with the displayed one. The
         # unit red emitter maps to .5 after Reinhard, as do the green silhouettes.
-        delta = _card_x(f) - _pan(f)
-        reflected_x = WIDTH / 2 + delta * 2 / 3
-        hdr = _edge(linear[85:91, :, 0].mean(axis=0), reflected_x, 16)
+        delta = _card_x(f) - pan
+        reflected_x = width / 2 + delta * (2 / 3) * scale
+        hdr = _edge(linear[85 * scale:91 * scale, :, 0].mean(axis=0), reflected_x, 16 * scale, width)
         display = 2 * srgb_to_linear(rgb / 255.)
         red = display[..., 0]
-        reflected = _edge(red[85:91].mean(axis=0), reflected_x, 16)
+        reflected = _edge(red[85 * scale:91 * scale].mean(axis=0), reflected_x, 16 * scale, width)
         row = {
             'reset': meta['historyResetReason'],
             **{f'hdr_reflection_{k}': v for k, v in hdr.items()},
@@ -133,19 +150,21 @@ def _measure(prefix, frames, taa, scenario):
         samples[f] = row
         if f == 129:
             # The cut moves both the real and virtual emitters out of their old footprints.
-            row['cut_leak'] = float(red[26:100, 180:260].max())
+            row['cut_leak'] = float(red[26 * scale:100 * scale, 180 * scale:260 * scale].max())
             continue
-        direct = _edge(red[36:60].mean(axis=0), WIDTH / 2 + delta * 2, 48)
+        direct = _edge(red[36 * scale:60 * scale].mean(axis=0), width / 2 + delta * 2 * scale, 48 * scale, width)
         green = display[..., 1]
-        profile = green[24:88].mean(axis=0)
-        bars = np.stack([profile[x - 8:x + 8] for x in BAR_CENTERS])
+        profile = green[24 * scale:88 * scale].mean(axis=0)
+        half_win = 8 * scale
+        bars = np.stack([profile[x * scale - half_win:x * scale + half_win] for x in BAR_CENTERS])
+        offsets = np.arange(2 * half_win) - (half_win - 0.5)
         row.update({
             **{f'direct_{k}': v for k, v in direct.items()},
-            'leaf_area_error': float(abs(green[108:, :128].sum() / scenario['leaf_area'] - 1)),
-            'bar_width_error_px': float(np.max(abs(bars.sum(axis=1) - 2))),
+            'leaf_area_error': float(abs(green[108 * scale:, :128 * scale].sum() / (scenario['leaf_area'] * scale * scale) - 1)),
+            'bar_width_error_px': float(np.max(abs(bars.sum(axis=1) - 2 * scale))),
             'bar_contrast_loss': float(1 - bars.max(axis=1).min()),
             'bar_position_error_px': float(np.max(abs(
-                bars @ (np.arange(16) - 7.5) / np.maximum(bars.sum(axis=1), 1e-6) + _pan(f)))),
+                bars @ offsets / np.maximum(bars.sum(axis=1), 1e-6) + pan * scale))),
         })
     # One 2x2 glossy sample cell of edge uncertainty. Reject a lagging reflection
     # even if integration preserves energy. Test direct reveals separately.
@@ -161,17 +180,17 @@ def _measure(prefix, frames, taa, scenario):
         peaks[key] = worst
         if worst > limit:
             failed.append(f'{key}={worst:.3f} > {limit} at frame {frame}')
-    return dict(name=f'moving_reflection_taa_{int(taa)}', view='reflection_motion', env='black',
+    return dict(name=check_name, view=view_name, env='black',
                 oracle='analytic', passed=not failed, failed_checks=failed, samples=samples,
                 summary=f'reflection drift {peaks["reflection_drift_px"]:.2f}px, '
                         f'bar width error {peaks["bar_width_error_px"]:.2f}px, '
                         f'leaf area error {peaks["leaf_area_error"]:.1%}'), meta
 
 
-def _capture(prefix, setup, frames, taa, exe, *options):
+def _capture(prefix, setup, frames, taa, exe, *options, width=WIDTH, height=HEIGHT):
     args = [
         f'--setup={setup}', *options,
-        '--fixed-step', '--windowed', f'--width={WIDTH}', f'--height={HEIGHT}', '--validation=required',
+        '--fixed-step', '--windowed', f'--width={width}', f'--height={height}', '--validation=required',
         '--backend=hardware', '--gi-method=per-pixel-diffuse', '--no-ui', '--vsync=0', '--async-compute=0',
         '--warmup-frames=0', f'--taa={int(taa)}', f'--frames={frames[-1]}',
         f'--capture={prefix}', '--capture-frames=' + ','.join(map(str, frames)),
@@ -179,26 +198,31 @@ def _capture(prefix, setup, frames, taa, exe, *options):
     return run_zenapp(args, prefix.with_suffix('.log'), exe=exe)
 
 
-def run_motion(out, scenario, exe):
+def run_motion(out, scenario, exe, scale=1):
     frames = [*range(16, 41), *range(48, 66), 68, 72, 80, 96, 128, 129, 130]
     checks, commands = [], []
-    setup = Path(scenario['setup'])
+    width, height = WIDTH * scale, HEIGHT * scale
+    setup = Path(scenario['setup'] if scale == 1 else scenario['setup_1080p'])
+    camera = scenario['camera'] if scale == 1 else scenario['camera_1080p']
     for taa in (False, True):
         prefix = out / f'taa_{int(taa)}'
-        commands.append(_capture(prefix, setup, frames, taa, exe, f'--camera-path={scenario["camera"]}',
-                                 f'--scene-path={scenario["scene"]}', '--capture-linear-rgb'))
-        check, meta = _measure(prefix, frames, taa, scenario)
+        commands.append(_capture(prefix, setup, frames, taa, exe, f'--camera-path={camera}',
+                                 f'--scene-path={scenario["scene"]}', '--capture-linear-rgb',
+                                 width=width, height=height))
+        check, meta = _measure(prefix, frames, taa, scenario, scale=scale)
         checks.append(check)
     provenance = build_provenance(exe, setup, commands, meta)
-    provenance['cameraPathSHA256'] = file_sha256(scenario['camera'])
+    provenance['cameraPathSHA256'] = file_sha256(camera)
     provenance['scenePathSHA256'] = file_sha256(scenario['scene'])
     return checks, provenance
 
 
-def run_remote_light(out, scenario, exe):
+def run_remote_light(out, scenario, exe, scale=1):
     # The normalized mesh ends at x=.5. Move the point light out of reach
     # of every surface, leaving the camera, geometry and emitters untouched.
-    setup = read_json(scenario['setup'])
+    width, height = WIDTH * scale, HEIGHT * scale
+    suffix = '' if scale == 1 else f'_{height}p'
+    setup = read_json(scenario['setup' + suffix])
     keys = [dict(frame=f, position=[.75, max(f - 32, 0) * .01, 0]) for f in (1, *range(33, 49))]
     setup['rendering']['lights'] = [make_light_entry(
         1, light_type=1, position=keys[0]['position'], direction=[0, -1, 0],
@@ -208,19 +232,22 @@ def run_remote_light(out, scenario, exe):
     path = write_json(out / 'light.json', dict(lightId=1, keys=keys))
     prefix = out / 'taa'
     frames = range(16, 49)
-    cmd = _capture(prefix, view, frames, True, exe, f'--light-path={path}')
+    cmd = _capture(prefix, view, frames, True, exe, f'--light-path={path}', width=width, height=height)
 
     # Compare two full jitter periods after startup. Each pair of columns
     # straddles a stationary emissive edge, with no flat background dilution.
-    columns = BAR_CENTERS[:, None] + np.arange(-2, 2)
+    columns = BAR_CENTERS[:, None] * scale + np.array([-scale - 1, -scale, scale - 1, scale])
     profiles = []
+    resets = []
     for f in frames:
-        rgb, _, meta = _load_frame(prefix, f, True, 1 if f <= 32 else f)
+        rgb, _, meta = _load_frame(prefix, f, True, 1 if f <= 32 else f, width=width, height=height)
         if f == frames[0]:
             projection = meta['projectionViewBits']
         elif meta['projectionViewBits'] != projection:
             raise ValueError(f'Unexpected camera motion in {prefix} frame {f}')
-        profiles.append(rgb[24:88, :, 1].mean(axis=0)[columns])
+        if f > 32 and meta['diffuseCache'] and meta['radianceCacheResetReason'] != 'none':
+            resets.append(f)
+        profiles.append(rgb[24 * scale:88 * scale, :, 1].mean(axis=0)[columns])
     bars = np.stack(profiles)
     held, moving = np.sqrt(np.mean(np.diff(bars, axis=0).reshape(2, -1)**2, axis=1))
     contrast = float((bars[..., 1:3].mean(axis=-1) - bars[..., ::3].mean(axis=-1)).min())
@@ -229,7 +256,9 @@ def run_remote_light(out, scenario, exe):
         failed.append(f'missing stationary edges, contrast={contrast:.2f} < 64')
     if moving > 2 or moving > held + 1:
         failed.append(f'edge step RMS={moving:.2f} > min(2, held {held:.2f} + 1)')
-    check = dict(name='stationary_edge_taa', view='remote_light_edge', env='black', oracle='temporal',
+    if resets:
+        failed.append(f'out-of-range light reset the radiance cache on frames {resets}')
+    check = dict(name='stationary_edge_taa' + suffix, view='remote_light_edge' + suffix, env='black', oracle='temporal',
                  passed=not failed, failed_checks=failed, min_contrast_8bit=contrast,
                  held_rms_8bit=float(held), remote_light_rms_8bit=float(moving),
                  summary=f'edge step RMS {held:.2f} held, {moving:.2f} with remote light')

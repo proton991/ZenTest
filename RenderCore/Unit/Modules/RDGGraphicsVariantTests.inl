@@ -12,6 +12,7 @@ TEST_F(RenderCoreTest, GraphicsVariantsSwitchShaderBindingsAndPushConstantsWithi
     desc.BindVertexBuffer(geometry);
     desc.BindIndexBuffer(geometry);
     desc.BindValue("value", uint32_t(17));
+    desc.BindSampler("uSamplerHeap", device->CreateSampler({}), 3);
     desc.AddColorOutput(DataFormat::eR8G8B8A8UNORM, 8, 8, "color");
     const uint32_t variant = desc.AddPipelineVariant("variant_masked", RHIPolygonCullMode::eBack);
     graph.AddGraphicsPass(std::move(desc)).RecordPassCommands([variant](RDGPassCmdEncoder& encoder) {
@@ -28,6 +29,8 @@ TEST_F(RenderCoreTest, GraphicsVariantsSwitchShaderBindingsAndPushConstantsWithi
     ASSERT_EQ(rhi->graphics.indexedPipelines.size(), 3u);
     ASSERT_EQ(rhi->graphics.pushConstantPipelines.size(), 3u);
     ASSERT_EQ(rhi->graphics.values.size(), 3u);
+    ASSERT_EQ(rhi->graphics.boundArrayIndices.size(), 1u);
+    EXPECT_EQ(rhi->graphics.boundArrayIndices[0], 3u);
     for (uint32_t index = 0; index < 3; ++index)
     {
         TestPipeline* pipeline = static_cast<TestPipeline*>(rhi->graphics.indexedPipelines[index]);

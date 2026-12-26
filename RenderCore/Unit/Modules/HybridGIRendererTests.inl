@@ -1,6 +1,6 @@
 TEST(HybridGIRenderer, SkyLightNeedsEnvironmentLightingAndALitEnvironment)
 {
-    VoxelGISettings  settings;
+    GISettings       settings;
     SceneUniformData scene;
     settings.environmentLighting = true;
     scene.environment            = Vec4(1.0f, 0.0f, 1.0f, 1.0f);

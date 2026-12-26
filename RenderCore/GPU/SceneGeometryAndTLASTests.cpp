@@ -4,7 +4,7 @@
 
 namespace
 {
-TEST_P(RayQueryIntegrationTest, SceneSnapshotsTrackOpacityDeformationMotionAndRemovalOutsideVoxelBounds)
+TEST_P(RayQueryIntegrationTest, SceneSnapshotsTrackOpacityDeformationMotionAndRemovalOutsideSceneBounds)
 {
     if (device->GetGPUInfo().rayQuery.IsUsable())
     {
@@ -71,7 +71,7 @@ TEST_P(RayQueryIntegrationTest, SceneSnapshotsTrackOpacityDeformationMotionAndRe
         RenderScene scene(device, data);
         scene.LoadSceneMaterials();
         scene.PrepareBuffers();
-        ASSERT_TRUE(scene.SetVoxelBounds(sg::AABB(Vec3(-0.1f), Vec3(0.1f))));
+        ASSERT_TRUE(scene.SetSceneBounds(sg::AABB(Vec3(-0.1f), Vec3(0.1f))));
         SceneRayQuery queries(device);
         // At alpha zero the masked primitive can never occlude and stays out of the BLAS; frame 1
         // raises its alpha past the cutoff, which adds it and rebuilds. Frame 2 makes the masked
@@ -121,7 +121,7 @@ TEST_P(RayQueryIntegrationTest, SceneSnapshotsTrackOpacityDeformationMotionAndRe
             }
             if (frame >= 7)
             {
-                // Move geometry and rays together. Keep the small voxel bounds at the
+                // Move geometry and rays together. Keep the small scene bounds at the
                 // origin, exercising both distant AS coordinates and out-of-volume hits.
                 const float distance = frame == 7 ? 100.0f : frame == 8 ? 10000.0f : 0.0f;
                 queryOffset          = Vec4(Vec3(distance), 0);
@@ -264,58 +264,152 @@ TEST_P(RayQueryIntegrationTest, SceneSnapshotsTrackOpacityDeformationMotionAndRe
     }
 }
 
+struct TrianglePairScene
+{
+    sg::Scene      source;
+    asset::Vertex  vertices[6]{};
+    const uint32_t indices[6] = {0, 1, 2, 3, 4, 5};
+    sg::Camera     camera{Vec3(0, 0, -1), Vec3(0), 1};
+    SceneData      data{};
+    explicit TrianglePairScene(bool sharedTransform)
+    {
+        // The unit source box keeps the renderer's scene normalization at identity.
+        source.GetAABB() = sg::AABB(Vec3(-0.5f), Vec3(0.5f));
+        HeapVector<UniquePtr<sg::Node>> nodes;
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            UniquePtr<sg::Material> material    = MakeUnique<sg::Material>("single-sided opaque");
+            material->index                     = i;
+            material->data.materialProperties.z = 0.0f;
+            material->data.baseColorFactor.a    = 1.0f;
+            const float         offset          = sharedTransform ? float(i) * 2.0f : 0.0f;
+            UniquePtr<sg::Mesh> mesh            = MakeUnique<sg::Mesh>(i == 0 ? "deforming" : "static");
+            mesh->SetAABB(Vec3(offset - 0.5f, -0.5f, 0), Vec3(offset + 0.5f, 0.5f, 1.0f));
+            UniquePtr<sg::SubMesh> primitive = MakeUnique<sg::SubMesh>("triangle", i * 3, 3, 3);
+            primitive->SetMaterial(i, material.Get());
+            mesh->AddSubMesh(primitive.Get());
+            UniquePtr<sg::Node> node = MakeUnique<sg::Node>(i, "instance");
+            node->SetData(i, glm::translate(Mat4(1), Vec3(float(i) * 2.0f - offset, 0, 0)));
+            node->AddComponent(mesh.Get());
+            source.AddRenderableNode(node.Get());
+            nodes.push_back(std::move(node));
+            source.AddComponent(std::move(material));
+            source.AddComponent(std::move(primitive));
+            source.AddComponent(std::move(mesh));
+        }
+        source.SetNodes(std::move(nodes));
+        // Both triangles face +Z, so the rays below meet their back faces.
+        for (uint32_t i = 0; i < 6; ++i)
+        {
+            vertices[i].pos = Vec4(i % 3 == 0   ? -0.5f
+                                   : i % 3 == 1 ? 0.5f
+                                                : 0.0f,
+                                   i % 3 == 2 ? 0.5f : -0.5f, i < 3 ? 0.0f : 0.5f, 1);
+            if (sharedTransform && i >= 3)
+            {
+                vertices[i].pos.x += 2.0f;
+            }
+            vertices[i].normal = Vec4(0, 0, 1, 0);
+            vertices[i].color  = Vec4(1);
+        }
+        data.pScene      = &source;
+        data.pVertices   = vertices;
+        data.numVertices = 6;
+        data.pIndices    = indices;
+        data.numIndices  = 6;
+        data.pCamera     = &camera;
+        asset::PrepareScenePlacement(*data.pScene, asset::ScenePlacement::CenterAndNormalize);
+    }
+};
+
+TEST_P(RayQueryIntegrationTest, StaticGroupPreservesHitIdentityAndSplitsOnTransformEdit)
+{
+    if (!device->GetGPUInfo().rayQuery.IsUsable())
+    {
+        GTEST_SKIP() << "Ray queries unavailable on this device";
+    }
+    TrianglePairScene pair(true);
+    // Keep the first triangle in the BLAS but open a hole at the sampled center.
+    // A wrong material, index range or opacity mapping would turn this miss into a hit.
+    sg::MaterialData& cutout   = pair.source.GetComponents<sg::Material>()[0]->data;
+    cutout.surfaceProperties.x = 0.5f;
+    cutout.surfaceProperties.y = static_cast<float>(sg::AlphaMode::Mask);
+    pair.vertices[0].color.a   = 0.0f;
+    pair.vertices[1].color.a   = 0.0f;
+    pair.vertices[2].color.a   = 0.75f;
+    RenderScene       scene(device, pair.data);
+    scene.LoadSceneMaterials();
+    scene.PrepareBuffers();
+    SceneRayQuery queries(device);
+    for (uint32_t frame = 0; frame < 3; ++frame)
+    {
+        SCOPED_TRACE(frame);
+        if (frame == 1)
+        {
+            ASSERT_TRUE(scene.SetInstanceTransform(1, glm::translate(Mat4(1), Vec3(0, 0, 0.25f))));
+        }
+        if (frame == 2)
+        {
+            for (uint32_t i = 3; i < 6; ++i)
+            {
+                pair.vertices[i].pos.z += 0.125f;
+            }
+            ASSERT_TRUE(scene.UpdateVertices(3, MakeVecView(pair.vertices + 3, 3)));
+        }
+        ASSERT_TRUE(scene.Update());
+        RenderGraph& graph = *device->GetCurrentFrameRDG();
+        ASSERT_TRUE(graph.Begin());
+        ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
+        const SceneRayQuery::BuildStatistics& stats = queries.GetBuildStatistics();
+        EXPECT_EQ(stats.built, frame == 0 ? 1u : frame == 1 ? 2u : 0u);
+        if (frame == 2)
+        {
+            EXPECT_EQ(stats.updated, 1u);
+            EXPECT_EQ(stats.reused, 1u);
+        }
+        // A grouped hit must report the logical instance, not the shared TLAS index.
+        RHIBuffer*  readback       = RecordScenePipelineCheck(graph, scene, queries, Vec4(0), false, false);
+        const float secondDistance = frame == 0 ? 1.5f : frame == 1 ? 1.75f : 1.875f;
+        CheckSceneHits(scene, queries, -1.0f, false, secondDistance, readback != nullptr ? 2u : 1u);
+        if (device->GetGPUInfo().rayTracing.IsUsable())
+        {
+            ASSERT_NE(readback, nullptr);
+            const Vec4* hits = reinterpret_cast<const Vec4*>(readback->Map());
+            ASSERT_NE(hits, nullptr);
+            EXPECT_EQ(hits[0].x, -1.0f);
+            EXPECT_NEAR(hits[1].x, secondDistance, 1e-5f);
+            EXPECT_EQ(hits[1].y, 1.0f);
+            EXPECT_EQ(hits[1].z, 1.0f);
+            readback->Unmap();
+        }
+        if (frame == 0)
+        {
+            // Dropping a member cannot refit an immutable group. Reject the new TLAS
+            // and check that the submitted group is still used on the retry.
+            ASSERT_TRUE(scene.SetInstanceEnabled(1, false));
+            ASSERT_TRUE(scene.Update());
+            ASSERT_TRUE(graph.Begin());
+            ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
+            EXPECT_EQ(queries.GetBuildStatistics().built, 1u);
+            EXPECT_EQ(queries.GetBuildStatistics().updated, 0u);
+            ASSERT_TRUE(graph.End());
+            queries.OnRenderGraphExecuted(RenderFrameResult::eDeclined);
+            ASSERT_TRUE(graph.Begin());
+            CheckSceneHits(scene, queries, -1.f);
+            ASSERT_TRUE(scene.SetInstanceEnabled(1, true));
+        }
+    }
+    queries.Destroy();
+    scene.Destroy();
+}
+
 TEST_P(RayQueryIntegrationTest, DeformingOneMeshRefitsOnlyItInPlaceAndRebuildsAfterBoundedRefits)
 {
     if (!device->GetGPUInfo().rayQuery.IsUsable())
     {
         GTEST_SKIP() << "Ray queries unavailable on this device";
     }
-    sg::Scene source;
-    // The unit source box keeps the renderer's scene normalization at identity.
-    source.GetAABB()                    = sg::AABB(Vec3(-0.5f), Vec3(0.5f));
-    UniquePtr<sg::Material> material    = MakeUnique<sg::Material>("single-sided opaque");
-    material->index                     = 0;
-    material->data.materialProperties.z = 0.0f;
-    material->data.baseColorFactor.a    = 1.0f;
-    HeapVector<UniquePtr<sg::Node>> nodes;
-    for (uint32_t i = 0; i < 2; ++i)
-    {
-        UniquePtr<sg::Mesh> mesh = MakeUnique<sg::Mesh>(i == 0 ? "deforming" : "static");
-        mesh->SetAABB(Vec3(-0.5f, -0.5f, 0), Vec3(0.5f, 0.5f, 1.0f));
-        UniquePtr<sg::SubMesh> primitive = MakeUnique<sg::SubMesh>("triangle", i * 3, 3, 3);
-        primitive->SetMaterial(0, material.Get());
-        mesh->AddSubMesh(primitive.Get());
-        UniquePtr<sg::Node> node = MakeUnique<sg::Node>(i, "instance");
-        node->SetData(i, glm::translate(Mat4(1), Vec3(float(i) * 2.0f, 0, 0)));
-        node->AddComponent(mesh.Get());
-        source.AddRenderableNode(node.Get());
-        nodes.push_back(std::move(node));
-        source.AddComponent(std::move(primitive));
-        source.AddComponent(std::move(mesh));
-    }
-    source.AddComponent(std::move(material));
-    source.SetNodes(std::move(nodes));
-    // Both triangles face +Z, so the rays below meet their back faces.
-    asset::Vertex  vertices[6]{};
-    const uint32_t indices[] = {0, 1, 2, 3, 4, 5};
-    for (uint32_t i = 0; i < 6; ++i)
-    {
-        vertices[i].pos    = Vec4(i % 3 == 0   ? -0.5f
-                                  : i % 3 == 1 ? 0.5f
-                                               : 0.0f,
-                                  i % 3 == 2 ? 0.5f : -0.5f, i < 3 ? 0.0f : 0.5f, 1);
-        vertices[i].normal = Vec4(0, 0, 1, 0);
-        vertices[i].color  = Vec4(1);
-    }
-    sg::Camera camera(Vec3(0, 0, -1), Vec3(0), 1);
-    SceneData  data{};
-    data.pScene      = &source;
-    data.pVertices   = vertices;
-    data.numVertices = 6;
-    data.pIndices    = indices;
-    data.numIndices  = 6;
-    data.pCamera     = &camera;
-    asset::PrepareScenePlacement(*data.pScene, asset::ScenePlacement::CenterAndNormalize);
+    TrianglePairScene pair(false);
     class RecycledScene final : public RenderScene
     {
     public:
@@ -334,7 +428,7 @@ TEST_P(RayQueryIntegrationTest, DeformingOneMeshRefitsOnlyItInPlaceAndRebuildsAf
             return recycled.empty() ? RenderScene::GetIndices() : recycled;
         }
     };
-    RecycledScene scene(device, data);
+    RecycledScene scene(device, pair.data);
     scene.LoadSceneMaterials();
     scene.PrepareBuffers();
     SceneRayQuery queries(device);
@@ -351,9 +445,9 @@ TEST_P(RayQueryIntegrationTest, DeformingOneMeshRefitsOnlyItInPlaceAndRebuildsAf
             // the same buffer, so BLAS reuse must compare its content generation.
             for (uint32_t i = 0; i < 3; ++i)
             {
-                vertices[i].pos.z = offset;
+                pair.vertices[i].pos.z = offset;
             }
-            ASSERT_TRUE(scene.UpdateVertices(0, MakeVecView(vertices, 3)));
+            ASSERT_TRUE(scene.UpdateVertices(0, MakeVecView(pair.vertices, 3)));
         }
         if (frame == 1)
         {

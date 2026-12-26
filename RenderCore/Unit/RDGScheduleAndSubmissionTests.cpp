@@ -10,4 +10,4 @@
 #include "Modules/RDGSubmissionHistoryTests.inl"
 #include "Modules/RDGScheduledSubmissionTests.inl"
 #include "Modules/RDGSubmissionFailureTests.inl"
-#include "Modules/VoxelAsyncComputeTests.inl"
+#include "Modules/AsyncComputeSubmissionTests.inl"

@@ -130,7 +130,7 @@ RuntimeLaunchSettings Fixture()
     RuntimeLaunchSettings setup;
     setup.packagePath            = Utf8(std::filesystem::absolute("scene.zenasset"));
     setup.configurationDirectory = Utf8(std::filesystem::absolute("."));
-    setup.engineConfiguration    = "voxel_resolution=128\nmodel_base_path=models\n";
+    setup.engineConfiguration    = "shadow_map_resolution=128\nmodel_base_path=models\n";
     setup.rendering.scenePath    = "source with spaces/scene.gltf";
     return setup;
 }
@@ -176,39 +176,39 @@ void ExpectCameraRays(const NavigationCamera& navigation)
 TEST(RuntimeConfig, ExplicitSourceDoesNotUseGlobalFile)
 {
     const std::string base = Utf8(std::filesystem::absolute("isolated-config"));
-    ASSERT_TRUE(platform::ConfigLoader::SetExplicitSource("voxel_resolution=64\nmodel_base_path=owned-models\n", base));
+    ASSERT_TRUE(platform::ConfigLoader::SetExplicitSource("voxel_gi_preset=custom\nmodel_base_path=owned-models\n", base));
     const platform::ConfigLoader& config = platform::ConfigLoader::GetInstance();
-    EXPECT_EQ(config.GetVoxelResolution(), 64u);
+    EXPECT_EQ(config.GetString("gi_preset", ""), "custom");
     EXPECT_EQ(config.GetModelBasePath(), base + "/owned-models");
     // engine.cfg names a default model; the explicit source does not.
     EXPECT_FALSE(config.HasKey("default_model"));
-    EXPECT_FALSE(platform::ConfigLoader::SetExplicitSource("voxel_resolution=256", base));
-    EXPECT_EQ(config.GetVoxelResolution(), 64u);
+    EXPECT_FALSE(platform::ConfigLoader::SetExplicitSource("gi_preset=optimal", base));
+    EXPECT_EQ(config.GetString("gi_preset", ""), "custom");
 }
 
 TEST(RuntimeLaunch, RoundTripFullConfigurationAndWideIds)
 {
-    RuntimeLaunchSettings source                        = Fixture();
-    source.sourcePath                                   = "source \"scene\" / \xE5\x9C\xBA\xE6\x99\xAF.gltf";
-    source.processingProfile                            = "desktop";
-    source.rendering.algorithm                          = rc::RenderAlgorithm::eVoxelGI;
-    source.rendering.normalMaps                         = false;
-    source.rendering.anisotropicFiltering               = true;
-    source.rendering.toneMapping                        = {1.75f, 1.2f, true};
-    source.rendering.normalizationCenter                = Vec3(2, 3, 4);
-    source.rendering.normalizationScale                 = 0.125f;
-    source.rendering.gi.cone.restirGI                   = true;
-    source.rendering.gi.cone.restirSpatial              = false;
-    source.rendering.gi.cone.perPixelSamples            = 0.25f;
-    source.rendering.gi.cone.diffuseCache               = false;
-    source.rendering.gi.cone.reblurSettings             = {41, 12, 8.5f, 7.0f, 20.25f, false};
-    source.rendering.gi.cone.sampleLocalLights          = true;
-    source.rendering.gi.cone.rayProvider                = rc::VoxelGISettings::RayProvider::Hardware;
-    source.rendering.gi.cone.indirectIntensity          = 0.25f;
-    source.rendering.transparency                       = {rc::TransparencyCoreMode::eForce, .97f};
-    source.rendering.cameraLight.position               = Vec3(1, 2, 3);
-    source.rendering.cameraLight.followCamera           = false;
-    source.rendering.environment.rotationDegrees        = 65.0f;
+    RuntimeLaunchSettings source                 = Fixture();
+    source.sourcePath                            = "source \"scene\" / \xE5\x9C\xBA\xE6\x99\xAF.gltf";
+    source.processingProfile                     = "desktop";
+    source.rendering.algorithm                     = rc::RenderAlgorithm::eRayTracedGI;
+    source.rendering.normalMaps                  = false;
+    source.rendering.anisotropicFiltering        = true;
+    source.rendering.toneMapping                 = {1.75f, 1.2f, true};
+    source.rendering.normalizationCenter         = Vec3(2, 3, 4);
+    source.rendering.normalizationScale          = 0.125f;
+    source.rendering.gi.lighting.restirGI          = true;
+    source.rendering.gi.lighting.restirSpatial     = false;
+    source.rendering.gi.lighting.perPixelSamples   = 0.25f;
+    source.rendering.gi.lighting.diffuseCache      = false;
+    source.rendering.gi.lighting.reblurSettings    = {41, 12, 8.5f, 7.0f, 20.25f, false};
+    source.rendering.gi.lighting.sampleLocalLights = true;
+    source.rendering.gi.lighting.rayProvider       = rc::GISettings::RayProvider::Hardware;
+    source.rendering.gi.lighting.indirectIntensity = 0.25f;
+    source.rendering.transparency                = {rc::TransparencyCoreMode::eForce, .97f};
+    source.rendering.cameraLight.position        = Vec3(1, 2, 3);
+    source.rendering.cameraLight.followCamera    = false;
+    source.rendering.environment.rotationDegrees = 65.0f;
     source.rendering.lights.push_back({9007199254740993ull, rc::LightOrigin::eManual, {}});
     source.rendering.lights[0].light.indirectIntensity    = 0.5f;
     source.rendering.lights[0].light.includeEnclosureInGI = false;
@@ -251,7 +251,7 @@ TEST(RuntimeLaunch, RoundTripFullConfigurationAndWideIds)
     ASSERT_TRUE(EncodeRuntimeLaunchSettings(source, json, error)) << error;
     ASSERT_TRUE(DecodeRuntimeLaunchSettings(json, loaded, error)) << error;
     EXPECT_EQ(loaded.rendering.gi, source.rendering.gi);
-    EXPECT_EQ(rc::GetGIMethod(loaded.rendering.gi.cone), rc::GIMethod::PerPixelDiffuse);
+    EXPECT_EQ(rc::GetGIMethod(loaded.rendering.gi.lighting), rc::GIMethod::PerPixelDiffuse);
 }
 
 TEST(RuntimeLaunch, OlderSetupsDefaultToFullscreenAndRejectInvalidFullscreenFields)
@@ -290,10 +290,10 @@ TEST(RuntimeLaunch, OlderSetupsMigrateIntegerRayCounts)
     const size_t start = rate + rateField.size();
     json.replace(start, json.find(',', start) - start, "1024");
     RuntimeLaunchSettings loaded;
-    loaded.rendering.gi.cone.sampleLocalLights = true;
+    loaded.rendering.gi.lighting.sampleLocalLights = true;
     ASSERT_TRUE(DecodeRuntimeLaunchSettings(json, loaded, error)) << error;
-    EXPECT_EQ(loaded.rendering.gi.cone.perPixelSamples, 1.0f);
-    EXPECT_FALSE(loaded.rendering.gi.cone.sampleLocalLights);
+    EXPECT_EQ(loaded.rendering.gi.lighting.perPixelSamples, 1.0f);
+    EXPECT_FALSE(loaded.rendering.gi.lighting.sampleLocalLights);
 }
 
 // Loading and saving an archived setup drops its retired GI fields.
@@ -306,11 +306,12 @@ TEST(RuntimeLaunch, OlderSetupsWithRemovedGIFieldsLoad)
     const std::string field     = "\"perPixelSamples\":";
     const size_t      position  = json.find(field);
     ASSERT_NE(position, std::string::npos);
-    json.insert(position, "\"radianceCache\":true,\"probePlacement\":1,\"probeNearField\":3,\"probeAdaptive\":0,"
-                          "\"probeCacheRefine\":true,\"probeCachePrefetch\":true,\"probeCacheMatureMix\":true,"
-                          "\"probeRadianceCache\":2,\"probeMode\":1,\"lumenMaxRayIntensity\":4.0,"
-                          "\"anchoredSurfaceBounceCache\":true,\"anchoredJunctionPlaneDiagnostic\":true,"
-                          "\"anchoredJunctionStart\":[1,2,3],\"anchoredJunctionEnd\":[4,5,6],");
+    json.insert(position,
+                "\"normalBiasVoxels\":1.5,\"radianceCache\":true,\"probePlacement\":1,\"probeNearField\":3,\"probeAdaptive\":0,"
+                "\"probeCacheRefine\":true,\"probeCachePrefetch\":true,\"probeCacheMatureMix\":true,"
+                "\"probeRadianceCache\":2,\"probeMode\":1,\"lumenMaxRayIntensity\":4.0,"
+                "\"anchoredSurfaceBounceCache\":true,\"anchoredJunctionPlaneDiagnostic\":true,"
+                "\"anchoredJunctionStart\":[1,2,3],\"anchoredJunctionEnd\":[4,5,6],");
     RuntimeLaunchSettings loaded;
     ASSERT_TRUE(DecodeRuntimeLaunchSettings(json, loaded, error)) << error;
     std::string encoded;
@@ -926,5 +927,33 @@ TEST(RuntimeClock, PauseExcludesElapsedTimeWithoutResumeCatchup)
     EXPECT_FLOAT_EQ(clock.Advance(start + std::chrono::seconds(20) + std::chrono::milliseconds(10)), 0.01f);
     EXPECT_NEAR(clock.GetElapsed(), 0.03, 0.000001);
     EXPECT_FLOAT_EQ(clock.Advance(start + std::chrono::seconds(30), true), 1.0f / 60.0f);
+}
+
+TEST(RuntimeLaunch, DiffuseCacheOldSetupDefaultsAndCanonicalSerialization)
+{
+    // Archived setup omitting diffuseCache must default to enabled (HashGrid),
+    // and canonical serialization must write only diffuseCache (never a second backend key).
+    RuntimeLaunchSettings source          = Fixture();
+    source.rendering.gi.lighting.diffuseCache = false;
+    std::string json;
+    std::string error;
+    ASSERT_TRUE(EncodeRuntimeLaunchSettings(source, json, error)) << error;
+    EXPECT_NE(json.find("\"diffuseCache\":false"), std::string::npos);
+    EXPECT_EQ(json.find("cacheBackend"), std::string::npos);
+    EXPECT_EQ(json.find("radianceCacheBackend"), std::string::npos);
+
+    RuntimeLaunchSettings loadedFalse;
+    ASSERT_TRUE(DecodeRuntimeLaunchSettings(json, loadedFalse, error)) << error;
+    EXPECT_FALSE(loadedFalse.rendering.gi.lighting.diffuseCache);
+
+    // Strip the diffuseCache field to emulate an archived pre-diffuseCache setup.
+    const size_t fieldPos = json.find("\"diffuseCache\":false,");
+    ASSERT_NE(fieldPos, std::string::npos);
+    std::string archivedJson = json;
+    archivedJson.erase(fieldPos, std::string_view("\"diffuseCache\":false,").size());
+    RuntimeLaunchSettings loadedArchived;
+    loadedArchived.rendering.gi.lighting.diffuseCache = false;
+    ASSERT_TRUE(DecodeRuntimeLaunchSettings(archivedJson, loadedArchived, error)) << error;
+    EXPECT_TRUE(loadedArchived.rendering.gi.lighting.diffuseCache);
 }
 } // namespace zen::runtime

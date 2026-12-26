@@ -17,7 +17,7 @@
 #include "ZenRender/Features/RendererUtils.h"
 #include "ZenRender/Features/GBuffer.h"
 #include "ZenRender/Features/SceneCulling.h"
-#include "ZenRender/Features/GI/VoxelGIRenderer.h"
+#include "ZenRender/Features/GI/GIRenderer.h"
 #include "ZenRender/Features/GI/HybridGIRenderer.h"
 #include "ZenRender/Features/SceneShadowRenderer.h"
 #include "ZenRender/Features/DeferredLightingRenderer.h"

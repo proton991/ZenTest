@@ -1,6 +1,6 @@
-#include "ZenRender/Features/GI/VoxelResourcePlanning.h"
+#include "ZenRender/Features/GI/GIResourcePlanning.h"
 #include "ZenRender/Features/ComputeDispatch.h"
-#include "ZenRender/Features/Shared/VoxelGI.h"
+#include "ZenRender/Features/Shared/GI.h"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <limits>
@@ -110,7 +110,7 @@ FieldPacingRun RunFieldPacing(FieldThroughputPacing&       pacing,
 
 FieldThroughputLimits NewSponzaFieldLimits()
 {
-    // VoxelGIRenderer's construction settings and the recorded 215,361-triangle local generation.
+    // GIRenderer's construction settings and the recorded 215,361-triangle local generation.
     FieldThroughputLimits limits;
     limits.budgetUs      = 16000.0;
     limits.budgetShare   = 0.25;

@@ -551,7 +551,7 @@ TEST_F(RenderCoreEnvironmentTest, ProductionSceneDestroyRetiresBuffersAndAliased
 
     EXPECT_EQ(scene.GetIndexBuffer(), nullptr);
 
-    EXPECT_EQ(scene.GetVoxelTriangleBuffer(), nullptr);
+    EXPECT_EQ(scene.GetTriangleRecordBuffer(), nullptr);
 
     EXPECT_TRUE(scene.GetSceneTextureViews().empty());
 

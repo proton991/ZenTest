@@ -188,7 +188,7 @@ TEST_P(RDGGroupRecordingTest, LayoutTransitionHasOneOwnerAndNoForeignGraphicsSco
 
 TEST_P(RDGGroupRecordingTest, ClearStorageIndirectAndVertexScopesSurviveRecording)
 {
-    RenderGraph graph(device->GetRDGContext(), "voxel_hazards");
+    RenderGraph graph(device->GetRDGContext(), "compute_hazards");
     ASSERT_TRUE(graph.Begin());
     const RDGTexture image  = graph.GetResourceManager()->CreateTexture(LogicalTexture());
     const RDGBuffer  buffer = graph.GetResourceManager()->CreateBuffer(LogicalBuffer());

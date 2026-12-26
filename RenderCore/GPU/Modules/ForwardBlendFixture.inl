@@ -37,7 +37,11 @@ struct ForwardBlendSceneFixture
         }
     }
 
-    bool Init(uint32_t scenario, bool withVariant = false, uint32_t uvSetCount = 2, bool opaqueBackdrop = false)
+    bool Init(uint32_t scenario,
+              bool     withVariant    = false,
+              uint32_t uvSetCount     = 2,
+              bool     opaqueBackdrop = false,
+              bool     opaqueBackWall = false)
     {
         // Depth order alternates between nodes A/B/A/B. Vertex colors make any
         // change to that order visible even though every triangle shares one material.
@@ -143,6 +147,34 @@ struct ForwardBlendSceneFixture
             node->AddComponent(mesh.Get());
             source.AddRenderableNode(node.Get());
             nodes.push_back(std::move(node));
+            if (opaqueBackWall)
+            {
+                const uint32_t backFirst = static_cast<uint32_t>(indices.size());
+                for (const Vec2& corner : corners)
+                {
+                    asset::Vertex vertex{};
+                    vertex.pos     = Vec4(corner * 8.0f, 3.0f, 1.0f);
+                    vertex.normal  = Vec4(0.0f, 0.0f, -1.0f, 0.0f);
+                    vertex.tangent = Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+                    vertex.color   = Vec4(1.0f);
+                    indices.push_back(static_cast<uint32_t>(vertices.size()));
+                    vertices.push_back(vertex);
+                }
+                const sg::AABB         backBounds(Vec3(-6.0f, -6.0f, 3.0f), Vec3(6.0f, 6.0f, 3.0f));
+                UniquePtr<sg::SubMesh> backPrim = MakeUnique<sg::SubMesh>("opaque back wall", backFirst, 3, 3);
+                backPrim->SetMaterial(materialIndex, backdrop.Get());
+                backPrim->SetBounds(backBounds);
+                UniquePtr<sg::Mesh> backMesh = MakeUnique<sg::Mesh>("opaque back wall");
+                backMesh->AddSubMesh(backPrim.Get());
+                backMesh->SetAABB(backBounds.GetMin(), backBounds.GetMax());
+                UniquePtr<sg::Node> backNode = MakeUnique<sg::Node>(3, "opaque back wall");
+                backNode->SetData(3, Mat4(1));
+                backNode->AddComponent(backMesh.Get());
+                source.AddRenderableNode(backNode.Get());
+                nodes.push_back(std::move(backNode));
+                source.AddComponent(std::move(backMesh));
+                source.AddComponent(std::move(backPrim));
+            }
             source.AddComponent(std::move(mesh));
             source.AddComponent(std::move(primitive));
             source.AddComponent(std::move(backdrop));

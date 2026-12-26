@@ -91,7 +91,7 @@ TEST(RenderingSettings, ResourcesRequireApplyButScalarsDoNot)
 
     rc::RenderingSettings draft     = state.GetDraft();
 
-    draft.gi.cone.indirectIntensity = 2.0f;
+    draft.gi.lighting.indirectIntensity = 2.0f;
 
     ASSERT_TRUE(state.Stage(draft));
 
@@ -157,7 +157,7 @@ TEST(RenderingSettings, PreviewPublishesEditsWhileResourceChangesWaitForApply)
 
     draft.gi.shadowMapResolution    = 512;
 
-    draft.gi.cone.indirectIntensity = 3.0f;
+    draft.gi.lighting.indirectIntensity = 3.0f;
 
     draft.environment.intensity     = 2.0f;
 
@@ -175,7 +175,7 @@ TEST(RenderingSettings, PreviewPublishesEditsWhileResourceChangesWaitForApply)
 
     EXPECT_EQ(preview.gi.shadowMapResolution, 1024u);
 
-    EXPECT_FLOAT_EQ(preview.gi.cone.indirectIntensity, 3.0f);
+    EXPECT_FLOAT_EQ(preview.gi.lighting.indirectIntensity, 3.0f);
 
     EXPECT_FLOAT_EQ(preview.environment.intensity, 2.0f);
 
@@ -315,7 +315,7 @@ TEST(RenderingSettings, ApplyStatusIgnoresLiveEditsAndReportsWaitingAndFailedCha
     // A scalar edit is pending only until the next update applies it.
     rc::RenderingSettings draft     = state.GetDraft();
 
-    draft.gi.cone.indirectIntensity = 2.0f;
+    draft.gi.lighting.indirectIntensity = 2.0f;
 
     ASSERT_TRUE(state.Stage(draft));
 

@@ -10,7 +10,7 @@
 #include "ZenRender/Scene/SceneRayQuery.h"
 #include "ZenRender/Scene/DistanceFieldScene.h"
 #include "ZenRender/Features/ComputeDispatch.h"
-#include "ZenRender/Features/GI/VoxelGIRenderer.h"
+#include "ZenRender/Features/GI/GIRenderer.h"
 #include "ZenRender/Features/GI/HybridGIRenderer.h"
 #include "ZenRender/Features/SceneShadowRenderer.h"
 #include "ZenRender/Renderer/RendererServer.h"
@@ -98,7 +98,8 @@ protected:
                         SceneRayQuery& queries,
                         float          dynamicDistance,
                         bool           rawIntersection = false,
-                        float          staticDistance  = 1.5f);
+                        float          staticDistance  = 1.5f,
+                        uint32_t       expectedQueries = 1);
 
     RHIBuffer* RecordScenePipelineCheck(RenderGraph&   graph,
                                         RenderScene&   scene,

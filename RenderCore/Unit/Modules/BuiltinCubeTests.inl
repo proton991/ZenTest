@@ -1,4 +1,4 @@
-TEST_F(RenderCoreTest, BuiltinVoxelCubeHasUnitBoundsAndOutwardTriangles)
+TEST_F(RenderCoreTest, BuiltinCubeHasUnitBoundsAndOutwardTriangles)
 {
     RenderObject cube(device);
     ASSERT_TRUE(cube.IsValid());
@@ -39,7 +39,7 @@ TEST_F(RenderCoreTest, BuiltinVoxelCubeHasUnitBoundsAndOutwardTriangles)
     }
 }
 
-TEST_F(RenderCoreTest, BuiltinVoxelCubeRejectsPartialBufferAllocation)
+TEST_F(RenderCoreTest, BuiltinCubeRejectsPartialBufferAllocation)
 {
     rhi->failBufferCreationAt = rhi->bufferCreations + 1;
     {

@@ -9,7 +9,7 @@
 #include "ZenRender/Features/GI/HybridGIRenderer.h"
 #include "ZenRender/Renderer/RenderOverlay.h"
 #include "ZenRender/Renderer/RendererServer.h"
-#include "ZenRender/Features/GI/VoxelGIRenderer.h"
+#include "ZenRender/Features/GI/GIRenderer.h"
 #include "ZenRender/Renderer/ShaderPrograms.h"
 #include "Graphics/RenderCore/RenderingSettings.h"
 #include "Graphics/RenderCore/ScenePresentation.h"
@@ -548,7 +548,7 @@ TEST_P(EditorRendering, PlayFirstFrameMatchesEditorForPBRDepthAndGI)
         ASSERT_TRUE(editor.Load(Fixture("inspection.gltf")));
         ASSERT_TRUE(editor.ResizeViewport(96, 64));
         rc::RenderingSettings settings   = editor.GetRenderingState().GetDraft();
-        settings.algorithm               = variant == 2 ? rc::RenderAlgorithm::eVoxelGI : rc::RenderAlgorithm::ePBR;
+        settings.algorithm               = variant == 2 ? rc::RenderAlgorithm::eRayTracedGI : rc::RenderAlgorithm::ePBR;
         settings.debug.output            = variant == 1 ? rc::DebugOutput::eDepth : rc::DebugOutput::eFinal;
         settings.gi.shadowMapResolution  = 128;
         ASSERT_TRUE(editor.StageRenderingSettings(settings, true));
@@ -556,7 +556,7 @@ TEST_P(EditorRendering, PlayFirstFrameMatchesEditorForPBRDepthAndGI)
         ASSERT_TRUE(Frame(device, editor));
         const HeapVector<uint8_t>       expected = ReadScenePixels(device, editor.GetViewport().GetRenderView().color);
         const rc::RenderScene*          scene    = editor.GetViewport().GetRenderScene();
-        const rc::VoxelGIRenderer*      gi       = device.GetRendererServer()->RequestVoxelGI();
+        const rc::GIRenderer*           gi       = device.GetRendererServer()->RequestGI();
         runtime::RuntimeWindowSettings& run      = editor.GetRunSettings();
         run.fullscreen                           = false;
         run.windowWidth                          = 320;
@@ -596,7 +596,7 @@ TEST_P(EditorRendering, PlayFirstFrameMatchesEditorForPBRDepthAndGI)
         }
         EXPECT_LE(totalDifference / actual.size(), variant == 2 ? 2.0 : 0.1) << "variant=" << variant;
         EXPECT_EQ(editor.GetViewport().GetRenderScene(), scene);
-        EXPECT_EQ(device.GetRendererServer()->RequestVoxelGI(), gi);
+        EXPECT_EQ(device.GetRendererServer()->RequestGI(), gi);
         ASSERT_TRUE(editor.GetPlaySession().Quit());
         editor.UpdatePlaySession();
         if (variant == 2)
@@ -616,12 +616,15 @@ TEST_P(EditorRendering, PlayFirstFrameMatchesEditorForPBRDepthAndGI)
             ASSERT_TRUE(editor.GetPlaySession().Render());
             ASSERT_TRUE(editor.GetPlaySession().Render());
             const rc::RDGPoolStats beforePlayResize = device.GetCurrentFrameRDG()->GetResourceManager()->GetPoolStats();
-            EXPECT_GT(beforePlayResize.availableBytes, 0u);
+            // A completed first frame can lend every texture to the second. Check the
+            // old allocation and its eviction without requiring an idle duplicate.
+            EXPECT_GT(beforePlayResize.allocatedBytes, 0u);
             editor.GetPlaySession().GetWindow()->SetSize(200, 140);
             platform::NativeWindow::PollEvents();
             ASSERT_TRUE(editor.GetPlaySession().Render());
             const rc::RDGPoolStats afterPlayResize = device.GetCurrentFrameRDG()->GetResourceManager()->GetPoolStats();
             EXPECT_GT(afterPlayResize.assignedBytes, 0u);
+            EXPECT_GT(afterPlayResize.evictions, beforePlayResize.evictions);
             EXPECT_EQ(afterPlayResize.availableCount, 0u);
             EXPECT_EQ(afterPlayResize.availableBytes, 0u);
             ASSERT_TRUE(editor.GetPlaySession().Quit());
@@ -687,15 +690,15 @@ TEST_P(EditorRendering, RendererStartsWithExplicitGIAndMarkerSettings)
 {
     rc::RenderingSettings initial;
     initial.gi.shadowMapResolution    = 128;
-    initial.gi.cone.rayProvider       = rc::VoxelGISettings::RayProvider::Hardware;
-    initial.gi.cone.indirectIntensity = 0.375f;
+    initial.gi.lighting.rayProvider       = rc::GISettings::RayProvider::Hardware;
+    initial.gi.lighting.indirectIntensity = 0.375f;
     initial.lightMarkers              = true;
     initial.lightMarkerSize           = 0.047f;
     EditorTestDevice          host    = CreateDevice(GetParam(), false, &initial);
     rc::RenderDevice*         device  = host.device.Get();
     const rc::RendererServer& server  = *device->GetRendererServer();
-    EXPECT_EQ(server.GetVoxelGISettings().shadowMapResolution, initial.gi.shadowMapResolution);
-    EXPECT_EQ(server.RequestVoxelGI()->GetSettings(), initial.gi.cone);
+    EXPECT_EQ(server.GetGISettings().shadowMapResolution, initial.gi.shadowMapResolution);
+    EXPECT_EQ(server.RequestGI()->GetSettings(), initial.gi.lighting);
     EXPECT_TRUE(server.RequestDeferredLightingRenderer()->GetLightMarkersEnabled());
     EXPECT_FLOAT_EQ(server.RequestDeferredLightingRenderer()->GetLightMarkerSize(), initial.lightMarkerSize);
     device->WaitForPreviousFrames();
@@ -713,7 +716,7 @@ TEST_P(EditorRendering, PresentationOnlyFramesPreserveFrozenSceneAndRendererStat
     ASSERT_TRUE(editor.Load(Fixture("inspection.gltf")));
     ASSERT_TRUE(editor.ResizeViewport(96, 64));
     rc::RendererServer& server = *device.GetRendererServer();
-    for (rc::RenderAlgorithm algorithm : {rc::RenderAlgorithm::ePBR, rc::RenderAlgorithm::eVoxelGI})
+    for (rc::RenderAlgorithm algorithm : {rc::RenderAlgorithm::ePBR, rc::RenderAlgorithm::eRayTracedGI})
     {
         rc::RenderingSettings settings   = editor.GetRenderingState().GetDraft();
         settings.algorithm               = algorithm;
@@ -1407,7 +1410,7 @@ TEST_P(EditorRendering, InteractiveLoadingPublishesInStagesAndPreservesTheSceneO
     EditorTestDevice  host   = CreateDevice(GetParam());
     rc::RenderDevice* device = host.device.Get();
 
-    // Match the editor's default. Voxel visualization alone misses stale PBR
+    // Match the editor's default. A geometry-only view misses stale PBR
     // texture bindings when the old scene renders between prepare and commit.
     device->GetRendererServer()->SetRenderOption(rc::RenderOption::ePBR);
 
@@ -1943,11 +1946,11 @@ TEST_P(EditorRendering, EnvironmentSwitchIsTransactionalAndSurvivesSceneReplacem
 
     EXPECT_FLOAT_EQ(uniform.environment.w, 0.0f);
 
-    editor.GetViewport().SetRenderMode(rc::RenderOption::eVoxelGI);
+    editor.GetViewport().SetRenderMode(rc::RenderOption::eRayTracedGI);
 
     ASSERT_TRUE(Frame(*device, editor));
 
-    EXPECT_EQ(editor.GetViewport().GetSnapshot().renderedMode, rc::RenderOption::eVoxelGI);
+    EXPECT_EQ(editor.GetViewport().GetSnapshot().renderedMode, rc::RenderOption::eRayTracedGI);
 
     // Repeated switches without rendering must cancel every retired pending job.
     for (const std::string& sky : skies)
@@ -2383,7 +2386,7 @@ TEST_P(EditorRendering, RenderingConfigurationLightsCameraAndResourceApply)
 
         settings.lights.front().light.indirectIntensity  = 0.25f;
 
-        settings.gi.cone.indirectIntensity               = 1.5f;
+        settings.gi.lighting.indirectIntensity            = 1.5f;
 
         settings.debug.output                            = rc::DebugOutput::eDepth;
 
@@ -2396,7 +2399,7 @@ TEST_P(EditorRendering, RenderingConfigurationLightsCameraAndResourceApply)
         EXPECT_FLOAT_EQ(editor.GetViewport().GetRenderScene()->GetLights().GetEntries().front().light.intensity,
                         settings.lights.front().light.intensity);
 
-        EXPECT_FLOAT_EQ(editor.GetViewport().GetSnapshot().settings.cone.indirectIntensity, 1.5f);
+        EXPECT_FLOAT_EQ(editor.GetViewport().GetSnapshot().settings.lighting.indirectIntensity, 1.5f);
 
         EXPECT_EQ(device->GetRendererServer()->GetDebugSelection().output, rc::DebugOutput::eDepth);
 
@@ -2424,7 +2427,7 @@ TEST_P(EditorRendering, RenderingConfigurationLightsCameraAndResourceApply)
 
     EXPECT_EQ(editor.GetViewport().GetRenderScene()->GetLights().GetEntries().size(), lightCount);
 
-    settings.algorithm              = rc::RenderAlgorithm::eVoxelGI;
+    settings.algorithm              = rc::RenderAlgorithm::eRayTracedGI;
 
     settings.gi.shadowMapResolution = 128;
 
@@ -2434,7 +2437,7 @@ TEST_P(EditorRendering, RenderingConfigurationLightsCameraAndResourceApply)
 
     ASSERT_TRUE(Frame(*device, editor));
 
-    EXPECT_EQ(editor.GetViewport().GetSnapshot().status.effective, rc::RenderAlgorithm::eVoxelGI);
+    EXPECT_EQ(editor.GetViewport().GetSnapshot().status.effective, rc::RenderAlgorithm::eRayTracedGI);
 
     {
         // GI and reflection passes see a light scaled by its indirect intensity; direct lighting sees it unscaled.
@@ -2525,7 +2528,8 @@ TEST_P(EditorRendering, DebugOutputsRetireAcrossModeSceneAndExtentChanges)
           rc::DebugOutput::eShadow, rc::DebugOutput::eGIRawSky, rc::DebugOutput::eGIReconstructedSky})
     {
         settings.debug.output = output;
-        settings.algorithm = output >= rc::DebugOutput::eGIRawSky ? rc::RenderAlgorithm::eVoxelGI : rc::RenderAlgorithm::ePBR;
+        settings.algorithm =
+            output >= rc::DebugOutput::eGIRawSky ? rc::RenderAlgorithm::eRayTracedGI : rc::RenderAlgorithm::ePBR;
 
         if (output == rc::DebugOutput::eGIRawSky)
         {
@@ -2870,11 +2874,11 @@ TEST_P(EditorRendering, ShadowPreflightFollowsRayOrMapSelection)
 
     rc::RendererServer&   server    = *device->GetRendererServer();
     rc::RenderingSettings settings  = editor.GetRenderingState().GetDraft();
-    settings.algorithm              = rc::RenderAlgorithm::eVoxelGI;
-    settings.debug.output           = rc::DebugOutput::eFinal;
-    settings.gi.shadowMapResolution = 128;
-    settings.gi.cone                = rc::VoxelGISettings{};
-    settings.gi.cone.rayProvider    = rc::VoxelGISettings::RayProvider::Hardware;
+    settings.algorithm               = rc::RenderAlgorithm::eRayTracedGI;
+    settings.debug.output            = rc::DebugOutput::eFinal;
+    settings.gi.shadowMapResolution  = 128;
+    settings.gi.lighting             = rc::GISettings{};
+    settings.gi.lighting.rayProvider = rc::GISettings::RayProvider::Hardware;
 
     // An impossible map-array size makes the map preflight fail deterministically,
     // without exhausting physical VRAM. Unavailable hardware shadows need the fallback map array.
@@ -2884,12 +2888,12 @@ TEST_P(EditorRendering, ShadowPreflightFollowsRayOrMapSelection)
     ASSERT_TRUE(editor.StageRenderingSettings(settings, true));
     ASSERT_TRUE(editor.UpdateRenderingSettings()) << editor.GetRenderingState().GetError();
     ASSERT_TRUE(Frame(*device, editor));
-    ASSERT_EQ(server.RequestVoxelGI()->UsesHardwareShadows(), hardware);
-    EXPECT_EQ(server.RequestVoxelGI()->UsesRayShadows(), hardware);
+    ASSERT_EQ(server.RequestGI()->UsesHardwareShadows(), hardware);
+    EXPECT_EQ(server.RequestGI()->UsesRayShadows(), hardware);
     EXPECT_EQ(server.ValidateShadowResources(settings, rejectedFaces), hardware);
 
     // A settings edit and a light-count edit both use the viewport's preflight path.
-    settings.gi.cone.indirectIntensity = 0.5f;
+    settings.gi.lighting.indirectIntensity = 0.5f;
     rc::RenderingLight light;
     light.id             = rc::MaxSceneLights + 1;
     light.light.type     = rc::SceneLightType::ePoint;
@@ -2898,34 +2902,33 @@ TEST_P(EditorRendering, ShadowPreflightFollowsRayOrMapSelection)
     ASSERT_TRUE(editor.StageRenderingSettings(settings));
     ASSERT_TRUE(editor.UpdateRenderingSettings()) << editor.GetRenderingState().GetError();
     ASSERT_TRUE(Frame(*device, editor));
-    EXPECT_EQ(server.RequestVoxelGI()->UsesHardwareShadows(), hardware);
+    EXPECT_EQ(server.RequestGI()->UsesHardwareShadows(), hardware);
 
-    settings.gi.cone.rtShadows = false;
+    settings.gi.lighting.rtShadows = false;
     EXPECT_FALSE(server.ValidateShadowResources(settings, rejectedFaces));
-    settings.gi.cone.rtShadows = true;
+    settings.gi.lighting.rtShadows = true;
 
-    for (rc::VoxelGISettings::RayProvider provider :
-         {rc::VoxelGISettings::RayProvider::Hardware, rc::VoxelGISettings::RayProvider::Auto})
+    for (rc::GISettings::RayProvider provider : {rc::GISettings::RayProvider::Hardware, rc::GISettings::RayProvider::Auto})
     {
-        settings.gi.cone.rayProvider = provider;
+        settings.gi.lighting.rayProvider = provider;
         EXPECT_EQ(server.ValidateShadowResources(settings, rejectedFaces), hardware);
     }
     // Map shadows require the map array.
-    settings.gi.cone.rayProvider = rc::VoxelGISettings::RayProvider::Hardware;
-    settings.gi.cone.rtShadows   = false;
-    settings.gi.cone.rtShadows   = true;
-    settings.gi.cone.rayProvider = rc::VoxelGISettings::RayProvider::Hardware;
+    settings.gi.lighting.rayProvider = rc::GISettings::RayProvider::Hardware;
+    settings.gi.lighting.rtShadows   = false;
+    settings.gi.lighting.rtShadows   = true;
+    settings.gi.lighting.rayProvider = rc::GISettings::RayProvider::Hardware;
     EXPECT_EQ(server.ValidateShadowResources(settings, rejectedFaces), hardware);
     settings.debug.output = rc::DebugOutput::eShadow;
     EXPECT_FALSE(server.ValidateShadowResources(settings, rejectedFaces));
-    settings.gi.cone.shadows = false;
+    settings.gi.lighting.shadows = false;
     EXPECT_FALSE(server.ValidateShadowResources(settings, rejectedFaces));
     settings.debug.output = rc::DebugOutput::eFinal;
     EXPECT_TRUE(server.ValidateShadowResources(settings, rejectedFaces));
-    settings.gi.cone.shadows = true;
+    settings.gi.lighting.shadows = true;
 
     // Scene visibility allocation is checked separately when the frame is prepared.
-    server.RequestVoxelGI()->SetRenderScene(nullptr);
+    server.RequestGI()->SetRenderScene(nullptr);
     EXPECT_EQ(server.ValidateShadowResources(settings, rejectedFaces), hardware);
     settings.algorithm = rc::RenderAlgorithm::ePBR;
     EXPECT_TRUE(server.ValidateShadowResources(settings, rejectedFaces));
@@ -2951,7 +2954,7 @@ TEST_P(EditorRendering, MeshShadowsChangeDirectLightingWithoutApply)
 
     rc::RenderingSettings settings = editor.GetRenderingState().GetDraft();
 
-    settings.algorithm             = rc::RenderAlgorithm::eVoxelGI;
+    settings.algorithm             = rc::RenderAlgorithm::eRayTracedGI;
 
     settings.debug.output          = rc::DebugOutput::eFinal;
 
@@ -2968,13 +2971,13 @@ TEST_P(EditorRendering, MeshShadowsChangeDirectLightingWithoutApply)
 
     settings.gi.shadowMapResolution      = 256;
 
-    settings.gi.cone.indirectIntensity   = 0;
+    settings.gi.lighting.indirectIntensity   = 0;
 
-    settings.gi.cone.environmentLighting = false;
+    settings.gi.lighting.environmentLighting = false;
 
-    settings.gi.cone.emissiveLighting    = false;
+    settings.gi.lighting.emissiveLighting    = false;
 
-    settings.gi.cone.analyticLighting    = true;
+    settings.gi.lighting.analyticLighting    = true;
 
     rc::RenderingLight light;
 
@@ -3027,7 +3030,7 @@ TEST_P(EditorRendering, MeshShadowsChangeDirectLightingWithoutApply)
 
         for (uint32_t sample = 0; sample < 3; ++sample)
         {
-            settings.gi.cone.shadows = sample != 1;
+            settings.gi.lighting.shadows = sample != 1;
 
             ASSERT_TRUE(editor.StageRenderingSettings(settings));
 
@@ -3037,7 +3040,7 @@ TEST_P(EditorRendering, MeshShadowsChangeDirectLightingWithoutApply)
 
             ASSERT_TRUE(Frame(*device, editor));
 
-            ASSERT_EQ(editor.GetViewport().GetSnapshot().status.effective, rc::RenderAlgorithm::eVoxelGI);
+            ASSERT_EQ(editor.GetViewport().GetSnapshot().status.effective, rc::RenderAlgorithm::eRayTracedGI);
 
             const HeapVector<uint8_t> pixels = ReadScenePixels(*device, editor.GetViewport().GetRenderView().color);
 
@@ -3101,7 +3104,7 @@ TEST_P(EditorRendering, DISABLED_LightBallSponzaCapture)
 
     rc::RenderingSettings settings = editor.GetRenderingState().GetDraft();
 
-    settings.algorithm             = rc::RenderAlgorithm::eVoxelGI;
+    settings.algorithm             = rc::RenderAlgorithm::eRayTracedGI;
 
     settings.debug.output          = rc::DebugOutput::eFinal;
 
@@ -3116,13 +3119,13 @@ TEST_P(EditorRendering, DISABLED_LightBallSponzaCapture)
 
     settings.gi.shadowMapResolution      = 512;
 
-    settings.gi.cone.environmentLighting = false;
+    settings.gi.lighting.environmentLighting = false;
 
-    settings.gi.cone.emissiveLighting    = false;
+    settings.gi.lighting.emissiveLighting    = false;
 
-    settings.gi.cone.analyticLighting    = true;
+    settings.gi.lighting.analyticLighting    = true;
 
-    settings.gi.cone.shadows             = true;
+    settings.gi.lighting.shadows             = true;
 
     settings.cameraLight.enabled         = true;
 
@@ -3144,7 +3147,7 @@ TEST_P(EditorRendering, DISABLED_LightBallSponzaCapture)
 
     for (uint32_t sample = 0; sample < 4; ++sample)
     {
-        settings.gi.cone.indirectIntensity = sample == 0 ? 0.0f : 1.0f;
+        settings.gi.lighting.indirectIntensity = sample == 0 ? 0.0f : 1.0f;
 
         if (sample == 2)
         {
@@ -3169,7 +3172,7 @@ TEST_P(EditorRendering, DISABLED_LightBallSponzaCapture)
 
         ASSERT_TRUE(Frame(*device, editor));
 
-        ASSERT_EQ(editor.GetViewport().GetSnapshot().status.effective, rc::RenderAlgorithm::eVoxelGI);
+        ASSERT_EQ(editor.GetViewport().GetSnapshot().status.effective, rc::RenderAlgorithm::eRayTracedGI);
 
         const HeapVector<uint8_t> pixels = ReadScenePixels(*device, editor.GetViewport().GetRenderView().color);
 

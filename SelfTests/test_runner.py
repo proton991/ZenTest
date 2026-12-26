@@ -31,7 +31,7 @@ from metrics import (  # noqa: E402
     evaluate_reprojected_motion_stability,
     evaluate_temporal_stability,
 )
-from reference import _generate_smooth_tangents  # noqa: E402
+from reference import _generate_smooth_tangents, cleanup_drjit  # noqa: E402
 from report import save_contact_sheet, write_visual_reports  # noqa: E402
 
 
@@ -43,6 +43,8 @@ class MitsubaMaterialExportTests(unittest.TestCase):
         except ImportError as error:
             raise unittest.SkipTest('Mitsuba is unavailable') from error
         mi.set_variant('llvm_ad_rgb')
+        # Retire JIT work before Python unloads the LLVM runtime on Windows.
+        cls.addClassCleanup(cleanup_drjit)
         from mitsuba_gltf import register_gltf_plugins
         register_gltf_plugins()
         cls.mi = mi
@@ -64,11 +66,12 @@ class MitsubaMaterialExportTests(unittest.TestCase):
     def test_occlusion_attenuates_environment_and_preserves_direct_light(self) -> None:
         mi = self.mi
 
-        def render(occlusion: float, emitter: dict) -> np.ndarray:
+        def render(occlusion: float, emitter: dict, *, terminal: bool = False) -> np.ndarray:
             surface = mi.load_dict({'type': 'rectangle', 'bsdf': {'type': 'diffuse', 'reflectance': 0.5}})
             surface.add_texture_attribute('gltf_occlusion', mi.load_dict({'type': 'uniform', 'value': occlusion}))
             scene = mi.load_dict({
-                'type': 'scene', 'integrator': {'type': 'gltf_volpath', 'max_depth': 3},
+                'type': 'scene', 'integrator': {'type': 'gltf_volpath', 'max_depth': 1 if terminal else 3,
+                                                'terminal_delta_lights': terminal},
                 'surface': surface, 'light': emitter,
                 'sensor': {'type': 'perspective', 'fov': 20,
                            'to_world': mi.ScalarTransform4f().look_at([0, 0, 2], [0, 0, 0], [0, 1, 0]),
@@ -82,6 +85,71 @@ class MitsubaMaterialExportTests(unittest.TestCase):
             unoccluded = render(1.0, emitter)
             self.assertGreater(float(unoccluded.mean()), 0.1)
             np.testing.assert_allclose(render(0.25, emitter), expected * unoccluded, rtol=1e-5)
+            # At the final receiver the sun still contributes, while the
+            # environment needs another scattering segment.
+            np.testing.assert_allclose(render(1.0, emitter, terminal=True),
+                                       unoccluded if emitter is sun else 0.0, rtol=1e-5)
+
+    def test_shadow_ray_resolves_thin_blocker_at_grazing_incidence(self) -> None:
+        import drjit as dr
+
+        mi = self.mi
+        transform = mi.ScalarTransform4f()
+        cosine = 0.1
+        tilt = float(np.degrees(np.arccos(cosine)))
+        receiver = {'type': 'rectangle', 'to_world': transform.rotate([0, 1, 0], tilt).scale(0.25),
+                    'bsdf': {'type': 'diffuse', 'reflectance': 0.5}}
+        sun = {'type': 'directional', 'direction': [0, 0, -1], 'irradiance': 1.0}
+        point = {'type': 'point', 'position': [0, 0, 0.3], 'intensity': 0.3 ** 2}
+        # Hit the origin from below the blocker. Both unit lights travel down
+        # the Z axis. Moving the left edge across X=0 toggles full visibility.
+        eye = mi.Point3f(0.2, 0, 1e-5)
+        for light in (sun, point):
+            for edge, expected in ((2e-5, 0.5 * cosine / np.pi), (-2e-5, 0.0)):
+                geometry = {
+                    'type': 'scene', 'integrator': {'type': 'gltf_volpath', 'max_depth': 2},
+                    'surface': receiver, 'light': light,
+                    'blocker': {'type': 'rectangle', 'bsdf': {'type': 'diffuse'},
+                                'to_world': transform.translate([0.15 + edge, 0, 0.02]).scale([0.15, 0.1, 1])},
+                }
+                # Exercise both the initial shadow ray and the continuation
+                # through a transparent sheet 1e-5 units in front of the edge.
+                for sheet in (False, True):
+                    if sheet:
+                        geometry['layer'] = {'type': 'rectangle', 'bsdf': {'type': 'null'},
+                                             'to_world': transform.translate([0, 0, 0.01999]).scale(0.1)}
+                    with self.subTest(light=light['type'], edge=edge, sheet=sheet):
+                        scene = mi.load_dict(geometry)
+                        sampler = mi.load_dict({'type': 'independent', 'sample_count': 1})
+                        sampler.seed(1, 1)
+                        ray = mi.Ray3f(eye, dr.normalize(-eye))
+                        value, _, _ = scene.integrator().sample(scene, sampler, ray)
+                        self.assertAlmostEqual(float(value[0][0]), expected, places=6)
+
+    def test_transmitted_ray_resolves_thin_dielectric_exit(self) -> None:
+        import drjit as dr
+
+        mi = self.mi
+        transform = mi.ScalarTransform4f()
+        glass = {'type': 'dielectric', 'int_ior': 1.5, 'ext_ior': 1.0}
+        # A clear slab in air cancels the two refractive radiance factors.
+        # Stepping over its exit instead leaves the entry factor 1/1.5².
+        scene = mi.load_dict({
+            'type': 'scene', 'integrator': {'type': 'gltf_volpath', 'max_depth': 3},
+            'front': {'type': 'rectangle', 'bsdf': glass},
+            'back': {'type': 'rectangle', 'bsdf': glass,
+                     'to_world': transform.translate([0, 0, -1e-5]).rotate([0, 1, 0], 180)},
+            'light': {'type': 'rectangle', 'emitter': {'type': 'area', 'radiance': 1.0},
+                      'to_world': transform.translate([0, 0, -0.25])},
+        })
+        sampler = mi.load_dict({'type': 'independent', 'sample_count': 1})
+        sampler.seed(1, 32)
+        origin = mi.Point3f(0, 0, dr.full(mi.Float, 0.25, 32))
+        ray = mi.Ray3f(origin, mi.Vector3f(0, 0, -1))
+        value, _, _ = scene.integrator().sample(scene, sampler, ray)
+        transmitted = np.asarray(value[0])
+        self.assertTrue(np.any(transmitted > 0.0))
+        np.testing.assert_allclose(transmitted[transmitted > 0.0], 1.0, rtol=1e-5)
 
     def test_thin_glass_transmits_only_the_authored_red_weight(self) -> None:
         import drjit as dr
@@ -357,26 +425,50 @@ class RunnerSelfTests(unittest.TestCase):
         self.assertGreater(boil_res['max_mc_jitter_mad_8bit'], 30.0)
         self.assertGreater(boil_res['max_mc_jitter_p99_8bit'], 30.0)
 
-    def test_perf_log_parser_ignores_oneshot_environment_preprocess(self) -> None:
+    def test_perf_log_parser_scores_only_complete_visible_frames(self) -> None:
         from perf import parse_rdg_profile_log
 
         sample_log = (
             'scene_frame=10 frame_cpu_ms=4.0 gi_active=1 gpu_allocated_bytes=104857600 gpu_peak_allocated_bytes=209715200\n'
             'scene_frame=11 frame_cpu_ms=5.0 gi_active=1 gpu_allocated_bytes=104857600 gpu_peak_allocated_bytes=209715200\n'
-            '[RDG metrics] graph="EnvironmentPreprocess" stream=frame execution=1 sample(nodes=205,graphics=103) cpu_us(compile=2000.0,execute=500.0)\n'
+            'memory_frame=10 rdg_execution=2\n'
+            'memory_frame=11 rdg_execution=3\n'
+            '[RDG metrics] graph="EnvironmentPreprocess" stream=frame execution=1 sample(nodes=1,graphics=1) cpu_us(compile=2000.0,execute=500.0)\n'
             '  node=0 order=0 name="irradiance_cubemap_gen_mip_0_face_0" type=graphics gpu_status=available gpu_us=50000.0\n'
-            '[RDG metrics] graph="frame_rdg" stream=frame execution=2 sample(nodes=42,graphics=4) cpu_us(compile=1000.0,execute=1500.0)\n'
+            '[RDG metrics] graph="frame_rdg" stream=frame execution=0 sample(nodes=1,graphics=0) cpu_us(compile=3000.0,execute=5000.0)\n'
+            '  node=1 order=1 name="ScreenProbeGather" type=compute gpu_status=available gpu_us=9000.0\n'
+            '[RDG metrics] graph="frame_rdg" stream=frame execution=2 sample(nodes=3,graphics=1,compute=1,transfer=1) cpu_us(compile=1000.0,execute=1500.0)\n'
             '  node=1 order=1 name="ScreenProbeGather" type=compute gpu_status=available gpu_us=900.0\n'
             '  node=2 order=2 name="SceneLighting" type=graphics gpu_status=available gpu_us=400.0\n'
-            '[RDG metrics] graph="frame_rdg" stream=frame execution=3 sample(nodes=42,graphics=4) cpu_us(compile=1100.0,execute=1600.0)\n'
+            '  details_omitted(nodes=1,diagnostics=0)\n'
+            '[RDG metrics] graph="frame_rdg" stream=frame execution=3 sample(nodes=3,graphics=1,compute=2,transfer=0) cpu_us(compile=1100.0,execute=1600.0)\n'
             '  node=1 order=1 name="ScreenProbeGather" type=compute gpu_status=available gpu_us=1100.0\n'
-            '  node=2 order=2 name="SceneLighting" type=graphics gpu_status=available gpu_us=500.0\n'
+            '  node=2 order=2 name="SceneLighting" type=graphics gpu_status=available gpu_us=400.0\n'
+            '  node=3 order=3 name="ScreenProbeGather" type=compute gpu_status=available gpu_us=100.0\n'
         )
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / 'sample.rdg.log'
             log_path.write_text(sample_log, encoding='utf-8')
             parsed = parse_rdg_profile_log(log_path)
-        self.assertEqual(parsed['rdg_pass_count'], 42)
+            truncated = sample_log[:sample_log.index('  node=3')]
+            for issue, invalid in {
+                'dropped timestamp': sample_log.replace('available gpu_us=1100.0', 'dropped gpu_us=unavailable'),
+                'missing node': truncated,
+                'detail limit': truncated + '  details_omitted(nodes=1,diagnostics=0)\n',
+                'duplicate node': sample_log.replace('node=3 order=3', 'node=1 order=1'),
+            }.items():
+                with self.subTest(issue=issue):
+                    log_path.write_text(invalid, encoding='utf-8')
+                    incomplete = parse_rdg_profile_log(log_path)
+                    self.assertEqual(incomplete['gpu_sample_frames'], 1)
+                    self.assertAlmostEqual(incomplete['gpu_pass_sum_ms'], 1.3)
+                    self.assertEqual(incomplete['passes']['SceneLighting']['samples'], 1)
+            duplicate = sample_log.replace('stream=frame execution=3', 'stream=frame execution=2')
+            log_path.write_text(duplicate, encoding='utf-8')
+            self.assertEqual(parse_rdg_profile_log(log_path)['gpu_sample_frames'], 0)
+        self.assertEqual(parsed['rdg_pass_count'], 3)
+        self.assertEqual(parsed['gpu_sample_frames'], 2)
+        self.assertEqual(parsed['passes']['ScreenProbeGather']['samples'], 2)
         self.assertNotIn('irradiance_cubemap_gen_mip_0_face_0', parsed['passes'])
         self.assertAlmostEqual(parsed['gpu_pass_sum_ms'], 1.45, places=3)
         self.assertAlmostEqual(parsed['vram_peak_mb'], 200.0, places=2)

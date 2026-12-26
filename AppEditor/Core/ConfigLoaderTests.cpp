@@ -12,22 +12,14 @@ using zen::platform::ConfigLoader;
 using zen::rc::AsyncComputeMode;
 using zen::rc::AsyncComputeStatus;
 
-TEST(ConfigLoaderTests, VoxelGridDefaultsAndExplicitValues)
+TEST(ConfigLoaderTests, LegacyGIKeysRetainFileOrderWhenMixedWithCurrentNames)
 {
-    std::istringstream defaults("");
-
-    ConfigLoader config(defaults);
-
-    EXPECT_EQ(config.GetVoxelResolution(), 256u);
-
-    for (uint32_t side : {64u, 128u, 256u})
-    {
-        std::istringstream input("voxel_resolution=" + std::to_string(side));
-
-        ConfigLoader explicitConfig(input);
-
-        EXPECT_EQ(explicitConfig.GetVoxelResolution(), side);
-    }
+    std::istringstream input("voxel_gi_enabled=true\ngi_enabled=false\ngi_preset=custom\nvoxel_gi_preset=optimal\n");
+    ConfigLoader       config(input);
+    bool               enabled = true;
+    ASSERT_TRUE(config.ReadBool("gi_enabled", enabled));
+    EXPECT_FALSE(enabled);
+    EXPECT_EQ(config.GetString("gi_preset", ""), "optimal");
 }
 
 TEST(ConfigLoaderTests, ParsesAsyncComputeModesAndDefaultsToDisabled)
@@ -440,7 +432,7 @@ TEST(SceneLightingTests, EnforcesCapacityWithoutReusingRemovedIds)
 
 TEST(SceneLightingTests, InvalidNumbersAndVectorsPreserveDefaults)
 {
-    std::istringstream input("number=inf\nvector=1,2,3 trailing\nboolean=1\nvoxel_resolution=65");
+    std::istringstream input("number=inf\nvector=1,2,3 trailing\nboolean=1");
 
     zen::platform::ConfigLoader config(input);
 
@@ -461,8 +453,6 @@ TEST(SceneLightingTests, InvalidNumbersAndVectorsPreserveDefaults)
     EXPECT_EQ(vector, zen::Vec3(4));
 
     EXPECT_FALSE(boolean);
-
-    EXPECT_EQ(config.GetVoxelResolution(), 256u);
 }
 
 TEST(SceneLightingTests, LargeFiniteDirectionsSurviveAddUpdateAndUniformSnapshots)

@@ -338,8 +338,9 @@ TEST_P(RayQueryIntegrationTest, SceneOpacityMicromapExcludesBlendAndTransmissive
     {
         ASSERT_TRUE(SharedGPUDevicePool::EnsureRendererServer(device));
         sg::Scene source;
-        source.GetAABB()                         = sg::AABB(Vec3(-1), Vec3(1));
-        constexpr uint32_t        kTriangleCount = 128; // >= 384 indices required by SceneOpacityMicromap::Prepare
+        source.GetAABB()                               = sg::AABB(Vec3(-1), Vec3(1));
+        constexpr uint32_t        kTrianglesPerMapping = 128;
+        constexpr uint32_t        kTriangleCount       = 2 * kTrianglesPerMapping;
         HeapVector<asset::Vertex> vertices;
         HeapVector<uint32_t>      indices;
         vertices.reserve(kTriangleCount * 3);
@@ -356,6 +357,12 @@ TEST_P(RayQueryIntegrationTest, SceneOpacityMicromapExcludesBlendAndTransmissive
                 v.normal = Vec4(0, 0, 1, 0);
                 v.color  = Vec4(1.0f);
                 v.uv0    = uv[c];
+                // Both ranges introduce the same two patterns in the same
+                // order, then assign them to different triangles.
+                if (tri % kTrianglesPerMapping == 1 || tri > kTrianglesPerMapping + 1)
+                {
+                    v.uv0.x *= 0.5f;
+                }
                 indices.push_back(static_cast<uint32_t>(vertices.size()));
                 vertices.push_back(v);
             }
@@ -415,7 +422,7 @@ TEST_P(RayQueryIntegrationTest, SceneOpacityMicromapExcludesBlendAndTransmissive
         geometry.pIndexBuffer  = scene.GetIndexBuffer();
         geometry.vertexCount   = static_cast<uint32_t>(vertices.size());
         geometry.vertexStride  = sizeof(asset::Vertex);
-        geometry.indexCount    = static_cast<uint32_t>(indices.size());
+        geometry.indexCount    = kTrianglesPerMapping * 3;
         geometry.opaque        = false;
 
         // 1. Pure AlphaMode::Mask without transmission must produce an OMM.
@@ -428,9 +435,20 @@ TEST_P(RayQueryIntegrationTest, SceneOpacityMicromapExcludesBlendAndTransmissive
         std::error_code fsErr;
         std::filesystem::remove(cachePath, fsErr);
         maskOmm.Reset();
-        maskOmm = SceneOpacityMicromap::Prepare(device, scene, geometry, 0);
+        SceneOpacityMicromap::BakeTable bakes;
+        maskOmm = SceneOpacityMicromap::Prepare(device, scene, geometry, 0, {}, &bakes);
         ASSERT_TRUE(maskOmm);
         EXPECT_FALSE(maskOmm->IsCached());
+        RHIAccelerationStructureGeometry reordered = geometry;
+        reordered.indexOffset                      = geometry.indexCount * sizeof(uint32_t);
+        SharedPtr<SceneOpacityMicromap> other      = SceneOpacityMicromap::Prepare(device, scene, reordered, 0, {}, &bakes);
+        ASSERT_TRUE(other);
+        bakes.clear();
+        RHIAccelerationStructureGeometry first = geometry;
+        maskOmm->Attach(first);
+        other->Attach(reordered);
+        EXPECT_EQ(first.pOpacityMicromap, reordered.pOpacityMicromap);
+        EXPECT_NE(first.pOpacityIndexBuffer, reordered.pOpacityIndexBuffer);
 
         const uint64_t                   scratchBytes = std::max<uint64_t>(maskOmm->GetScratchBytes(), 256u);
         const uint64_t                   alignment    = device->GetGPUInfo().rayQuery.scratchAlignment;
@@ -443,17 +461,42 @@ TEST_P(RayQueryIntegrationTest, SceneOpacityMicromapExcludesBlendAndTransmissive
         ASSERT_TRUE(graph.Begin());
         maskOmm->Record(graph, scene, scratch, scratchOff);
         ASSERT_TRUE(graph.End()) << graph.GetResult().message;
+        maskOmm->OnExecuted(RenderFrameResult::eDeclined);
+        maskOmm->PollBuild();
+        EXPECT_GT(maskOmm->GetBufferBytes(), maskOmm->GetMappingBytes());
+        EXPECT_FALSE(std::filesystem::exists(cachePath, fsErr));
+        ASSERT_TRUE(graph.Begin());
+        other->Record(graph, scene, scratch, scratchOff);
+        maskOmm->Record(graph, scene, scratch, scratchOff);
+        ASSERT_TRUE(graph.End()) << graph.GetResult().message;
         ASSERT_TRUE(device->ExecuteRenderGraph(graph));
-        maskOmm->OnExecuted(RenderFrameResult::eSubmitted);
+        other->OnExecuted(RenderFrameResult::eSubmitted);
+        other.Reset();
         device->WaitForIdle();
-        maskOmm->PollCache();
+        maskOmm->PollBuild();
+        EXPECT_EQ(maskOmm->GetBufferBytes(), first.pOpacityIndexBuffer->GetRequiredSize());
+        EXPECT_EQ(maskOmm->GetStructure(), first.pOpacityMicromap);
         device->NextFrame();
 
         // Reload with v2 cache must hit cache.
         SharedPtr<SceneOpacityMicromap> cachedOmm = SceneOpacityMicromap::Prepare(device, scene, geometry, 0);
         ASSERT_TRUE(cachedOmm);
         EXPECT_TRUE(cachedOmm->IsCached());
+        RenderGraph& cachedGraph = *device->GetCurrentFrameRDG();
+        ASSERT_TRUE(cachedGraph.Begin());
+        cachedOmm->Record(cachedGraph, scene, scratch, scratchOff);
+        ASSERT_TRUE(cachedGraph.End()) << cachedGraph.GetResult().message;
+        ASSERT_TRUE(device->ExecuteRenderGraph(cachedGraph));
+        cachedOmm->OnExecuted(RenderFrameResult::eSubmitted);
+        SharedPtr<SceneOpacityMicromap> next = SceneOpacityMicromap::Prepare(device, scene, geometry, 0, cachedOmm);
+        ASSERT_TRUE(next);
+        EXPECT_EQ(next.Get(), cachedOmm.Get());
         cachedOmm.Reset();
+        device->WaitForIdle();
+        next->PollBuild();
+        EXPECT_EQ(next->GetBufferBytes(), next->GetMappingBytes());
+        next.Reset();
+        device->NextFrame();
 
         // Corrupt header version to v1 (stale pre-fix cache): must be rejected (IsCached == false).
         {

@@ -153,11 +153,8 @@ def _write_temporal_setup(
     width: int = 640,
     height: int = 360,
     fov: float = 50.0,
-    optimal_gi: bool = False,
 ) -> None:
     setup = copy.deepcopy(base_setup)
-    if optimal_gi:
-        setup['rendering']['gi']['optimal'] = True
     setup['defaultEnvironment'] = str(env_path)
     setup['rendering']['environment'].update(
         texturePath=str(env_path),
@@ -196,6 +193,9 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
 
     overview_path = MATERIAL_PLAYGROUND_DIR / 'playground_overview.zenrender'
     base_setup = read_json(overview_path)
+    # The legacy overview predates per-pixel history and REBLUR. Score the
+    # shipping preset for every view. Raw probes override it explicitly.
+    base_setup['rendering']['gi']['optimal'] = True
     base_setup['packagePath'] = str(package_path.resolve())
     base_setup['sourcePath'] = str(gltf_path.resolve())
     base_setup['rendering']['scenePath'] = str(gltf_path.resolve())
@@ -310,7 +310,7 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
     write_json(base_path, {'keys': keys})
     base_view_setup = out_dir / 'lantern_base_return__studio_ktx.zenrender'
     _write_temporal_setup(base_setup, studio_env, eye.tolist(), target.tolist(), base_view_setup,
-                          width=1920, height=1080, fov=60.0, optimal_gi=True)
+                          width=1920, height=1080, fov=60.0)
     temporal_views.append({
         'view_id': 'lantern_base_return', 'env_id': 'studio_ktx', 'mode': 'return',
         'setup_path': str(base_view_setup), 'camera_path': str(base_path), 'gltf_path': str(gltf_path.resolve()),
@@ -330,7 +330,7 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
         write_json(floor_path, {'keys': keys})
         floor_setup = out_dir / 'floor_and_mirror_return__kloofendal_sun.zenrender'
         _write_temporal_setup(base_setup, KLOOFENDAL_HDR.resolve(), eye.tolist(), target.tolist(), floor_setup,
-                              width=960, height=540, fov=60.0, optimal_gi=True)
+                              width=960, height=540, fov=60.0)
         temporal_views.append({
             'view_id': 'floor_and_mirror_return', 'env_id': 'kloofendal_sun', 'mode': 'return',
             'setup_path': str(floor_setup), 'camera_path': str(floor_path), 'gltf_path': str(gltf_path.resolve()),
@@ -348,7 +348,7 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
             for f, t in [(1, 0), (16, 0), (36, 1), (56, 0), (76, -1), (96, 0)]
         ]})
         _write_temporal_setup(base_setup, KLOOFENDAL_HDR.resolve(), eye.tolist(), target.tolist(), mirror_setup,
-                              width=1920, height=1080, fov=70., optimal_gi=True)
+                              width=1920, height=1080, fov=70.)
         for suffix, rate in [('', 1), ('_half', .5), ('_quarter', .25)]:
             temporal_views.append({
                 'view_id': f'polished_dolly{suffix}', 'env_id': 'kloofendal_sun', 'mode': 'mirror_dolly',
@@ -359,7 +359,7 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
         metal_setup = out_dir / 'polished_volume__kloofendal_sun.zenrender'
         _write_temporal_setup(base_setup, KLOOFENDAL_HDR.resolve(), [-.25867033, -.07613641, .03772247],
                               [-1.1499987, -.52738357, .5590148], metal_setup,
-                              width=1920, height=1080, fov=70., optimal_gi=True)
+                              width=1920, height=1080, fov=70.)
         temporal_views.append({
             'view_id': 'polished_volume', 'env_id': 'kloofendal_sun', 'mode': 'volume_color',
             'setup_path': str(metal_setup), 'gltf_path': str(gltf_path.resolve()),
@@ -376,7 +376,7 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
             for f, yaw in [(1, 0.), (10, 0.), (22, 3.84), (34, 0.)]
         ]})
         _write_temporal_setup(base_setup, KLOOFENDAL_HDR.resolve(), eye.tolist(), (eye + direction).tolist(),
-                              look_setup, width=960, height=540, fov=70., optimal_gi=True)
+                              look_setup, width=960, height=540, fov=70.)
         temporal_views.append({
             'view_id': 'iridescence_look', 'env_id': 'kloofendal_sun', 'mode': 'orbit',
             'setup_path': str(look_setup), 'camera_path': str(look_path), 'gltf_path': str(gltf_path.resolve()),
@@ -398,7 +398,7 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
             keys.append({'frame': f, 'eye': origin.tolist(), 'target': look.tolist()})
         write_json(panel_path, {'keys': keys})
         _write_temporal_setup(base_setup, KLOOFENDAL_HDR.resolve(), eye.tolist(), target.tolist(),
-                              panel_setup, width=1920, height=1080, fov=70., optimal_gi=True)
+                              panel_setup, width=1920, height=1080, fov=70.)
         temporal_views.append({
             'view_id': 'lantern_panel', 'env_id': 'kloofendal_sun', 'mode': 'panel_flicker',
             'setup_path': str(panel_setup), 'camera_path': str(panel_path), 'gltf_path': str(gltf_path.resolve()),
@@ -416,12 +416,68 @@ def generate(scene_cache: Path = DEFAULT_SCENE_CACHE, force: bool = False) -> di
             for f, travel in [(1, 0), (160, 0), (170, 1), (180, 0)]
         ]})
         _write_temporal_setup(base_setup, KLOOFENDAL_HDR.resolve(), eye.tolist(), target.tolist(), glint_setup,
-                              width=1920, height=1080, fov=70., optimal_gi=True)
+                              width=1920, height=1080, fov=70.)
         temporal_views.append({
             'view_id': 'lantern_panel_glints', 'env_id': 'kloofendal_sun', 'mode': 'panel_glints',
             'setup_path': str(glint_setup), 'camera_path': str(glint_path), 'gltf_path': str(gltf_path.resolve()),
             'specimen': 'lantern_cap_bot', 'width': 1920, 'height': 1080, 'warmup_frames': 96, 'frames': 180,
             'capture_frames': [8, 16, 32, 48, 64, 80, 96, 112, 120, 128, 144, 160, 180],
+        })
+        # Isolate the smooth shadow terminator from punctual lighting and cast shadows.
+        sheen_setup = out_dir / 'sheen_terminator__kloofendal_sun.zenrender'
+        sky_only = copy.deepcopy(base_setup)
+        sky_only['rendering']['lights'] = []
+        _write_temporal_setup(sky_only, KLOOFENDAL_HDR.resolve(),
+                              [0.01612903, -0.09434645, 0.02248387], [0.01612903, -0.10080645, 0.06048387],
+                              sheen_setup, width=1920, height=1080, fov=70.)
+        temporal_views.append({
+            'view_id': 'sheen_terminator', 'env_id': 'kloofendal_sun', 'mode': 'terminator',
+            'setup_path': str(sheen_setup), 'gltf_path': str(gltf_path.resolve()), 'specimen': 'sphere_sheen',
+            'width': 1920, 'height': 1080, 'warmup_frames': 96, 'frames': 1, 'capture_frames': [1],
+        })
+        # The polished sphere sees both the rough sphere and the floor. Hold
+        # long enough to catch a bright cache update and its subsequent decay.
+        metal_hold = out_dir / 'metal_hold__kloofendal_sun.zenrender'
+        editor = copy.deepcopy(base_setup)
+        editor['camera'].update(nearPlane=0.00112687, farPlane=112.687)
+        # The editor imports just the lantern. The overview adds three lights
+        # and changes the intensity and range of the same point light.
+        lantern = editor['rendering']['lights'][1]
+        imported = read_json(gltf_path)['extensions']['KHR_lights_punctual']['lights'][0]
+        lantern['light'].update(intensity=imported['intensity'] * norm['scale'] ** 2,
+                                range=imported['range'] * norm['scale'])
+        editor['rendering']['lights'] = [lantern]
+        _write_temporal_setup(editor, KLOOFENDAL_HDR.resolve(),
+                              [-0.2557196144, -0.1098057196, 0.0096236936],
+                              [-0.2784154096, -0.0962130901, 0.0858062621],
+                              metal_hold, width=1920, height=1080, fov=70.)
+        temporal_views.append({
+            'view_id': 'metal_hold', 'env_id': 'kloofendal_sun', 'mode': 'metal_hold',
+            'setup_path': str(metal_hold), 'gltf_path': str(gltf_path.resolve()),
+            'specimens': ['sphere_metal_polished', 'sphere_metal_rough', 'sphere_iridescence'],
+            'width': 1920, 'height': 1080, 'frames': 192,
+            'capture_frames': [97, 104, *range(112, 121), *range(128, 193, 8)],
+        })
+        # Each strafe reveals part of the floor behind the polished sphere.
+        # Hold the endpoint so the exact same pixels can be compared after recovery.
+        eye = np.array([-.3399679, -.08545074, .055676907])
+        target = np.array([.70404977, -.50761294, .015153268])
+        right = np.cross(target - eye, [0., 1., 0.])
+        right /= np.linalg.norm(right)
+        strafe_path = out_dir / 'metal_strafe_cam.json'
+        strafe_setup = out_dir / 'metal_strafe__kloofendal_sun.zenrender'
+        write_json(strafe_path, {'keys': [
+            dict(frame=f, eye=(eye + d * right).tolist(), target=(target + d * right).tolist())
+            for f, d in [(1, 0.), (48, 0.), (51, -.0069), (67, -.0069), (70, 0.),
+                         (96, 0.), (104, .008), (120, .008)]
+        ]})
+        _write_temporal_setup(editor, KLOOFENDAL_HDR.resolve(), eye.tolist(), target.tolist(), strafe_setup,
+                              width=1920, height=1080, fov=70.)
+        temporal_views.append({
+            'view_id': 'metal_strafe', 'env_id': 'kloofendal_sun', 'mode': 'metal_strafe',
+            'setup_path': str(strafe_setup), 'camera_path': str(strafe_path), 'gltf_path': str(gltf_path.resolve()),
+            'specimens': ['neutral_floor', 'sphere_metal_polished'], 'width': 1920, 'height': 1080, 'frames': 120,
+            'capture_frames': [48, 51, 67, 104, 120],
         })
         sun_setup_path = out_dir / 'iridescence_static_sun__kloofendal_sun.zenrender'
         _write_temporal_setup(
@@ -508,6 +564,12 @@ def build_references(
     )
 
 
+def _block_spans(luminance: np.ndarray) -> np.ndarray:
+    frames, height, width = luminance.shape
+    patches = luminance.reshape(frames, height // 8, 8, width // 8, 8).mean(axis=(2, 4))
+    return np.ptp(patches, axis=0)
+
+
 def _run_temporal_view(
     *,
     entry: dict[str, Any],
@@ -537,6 +599,8 @@ def _run_temporal_view(
     ]
     if entry.get('camera_path'):
         args.insert(1, f'--camera-path={entry["camera_path"]}')
+    if entry['mode'] in ('terminator', 'metal_strafe'):
+        args.extend(['--gi-denoiser=reblur', '--taa=0'])
     if entry['mode'] == 'mirror_dolly':
         args.extend([f'--gi-per-pixel-samples={entry["per_pixel_samples"]}', '--gi-denoiser=reblur',
                      '--gi-diffuse-cache=true', '--gi-reflections=true'])
@@ -556,7 +620,18 @@ def _run_temporal_view(
     if not finite_ok:
         failed.append('non_finite_pixels')
 
-    if entry['mode'] == 'volume_color':
+    if entry['mode'] == 'terminator':
+        # The sun crosses multiple triangle boundaries inside this smooth, untextured patch.
+        # Also require a lit-to-shadow gradient so losing the sun cannot pass.
+        patch = srgb_seq[0][364:558, 686:946].astype(np.float32) @ LUMA_WEIGHTS
+        step = max(float(np.abs(np.diff(patch, axis=axis)).max()) for axis in (0, 1))
+        contrast = float(patch[:40, :40].mean() - patch[-40:, -40:].mean())
+        if step > 3.0:
+            failed.append(f'terminator_step={step:.2f}>3.0')
+        if contrast < 15.0:
+            failed.append(f'missing_sun_gradient={contrast:.2f}<15.0')
+        summary = f'{specimen} max adjacent step {step:.2f}/255, lit-to-shadow contrast {contrast:.2f}/255'
+    elif entry['mode'] == 'volume_color':
         # Interior of slab_volume_scatter's reflected silhouette at this fixed 1080p camera.
         # Check both its dark tail and its chroma so a partially black slab also fails.
         patch = np.asarray(srgb_seq[0][711:719, 844:851], dtype=np.float32)
@@ -565,6 +640,62 @@ def _run_temporal_view(
         if dark_red < 32. or red - blue < 12. or green <= blue:
             failed.append('missing_warm_volume_reflection')
         summary = f'reflected slab median RGB ({red:.0f}, {green:.0f}, {blue:.0f}), red p10={dark_red:.1f}/255'
+    elif entry['mode'] == 'metal_strafe':
+        poses = {f: tuple(meta['projectionViewBits']) for f, (_, _, meta) in loaded.items()}
+        if len({poses[48], poses[51], poses[104]}) != 3:
+            failed.append('missing_camera_strafe')
+        if any(not meta['reblur'] or not meta['specularGI'] or meta['perPixelSamples'] != 1
+               or meta['temporalAAResolved'] for _, _, meta in loaded.values()):
+            failed.append('metal_strafe_gi_settings_mismatch')
+        # At each pose check individual flashes on the newly visible floor
+        # and coherent lag in the reflected shadow along the lower rim.
+        regions = [
+            ('left', 51, 67, np.s_[285:297, 914:952], np.s_[520:632, 880:976]),
+            ('right', 104, 120, np.s_[420:454, 1225:1260], np.s_[520:632, 1168:1264]),
+        ]
+        summaries = []
+        for side, moving, held, floor, rim in regions:
+            if poses[moving] != poses[held]:
+                failed.append(f'{side}_camera_pose_mismatch')
+            delta = loaded[moving][0][floor].astype(np.float32) - loaded[held][0][floor]
+            step = float(np.abs(delta @ LUMA_WEIGHTS).max())
+            pair = np.stack([loaded[f][0][rim].astype(np.float32) @ LUMA_WEIGHTS for f in (moving, held)])
+            peak = float(_block_spans(pair).max())
+            if step > 12.:
+                failed.append(f'{side}_reveal_step={step:.2f}>12.0')
+            if peak > 8.:
+                failed.append(f'{side}_rim_block={peak:.2f}>8.0')
+            summaries.append(f'{side} floor pixel {step:.2f}/255, rim block {peak:.2f}/255')
+        summary = ', '.join(summaries)
+    elif entry['mode'] == 'metal_hold':
+        pose = last_meta['projectionViewBits']
+        if any(meta['projectionViewBits'] != pose for _, _, meta in loaded.values()):
+            failed.append('camera_pose_mismatch')
+        if not (last_meta.get('reblur') and last_meta.get('specularGI')
+                and last_meta.get('radianceCacheBackend') == 'hash-grid'):
+            failed.append('metal_gi_settings_mismatch')
+        masks = build_specimen_masks(prims, pose, w, h, only_nodes=specimens, erode_px=5)
+        luminance = np.stack([im.astype(np.float32) @ LUMA_WEIGHTS for im in srgb_seq])
+        spans = _block_spans(luminance)
+        # The consecutive burst also catches a brief glint in the reflection
+        # of the rough sphere that an 8x8 average can hide.
+        adjacent = np.flatnonzero(np.diff(cap_frames) == 1)
+        steps = np.maximum.reduce([np.abs(luminance[i + 1] - luminance[i]) for i in adjacent])
+        summaries = []
+        for name in specimens:
+            mask = masks.get(name)
+            blocks = mask.reshape(h // 8, 8, w // 8, 8).all(axis=(1, 3)) if mask is not None else None
+            if blocks is None or not blocks.any():
+                failed.append(f'missing_interior_blocks={name}')
+                continue
+            peak = float(spans[blocks].max())
+            step = float(steps[mask].max())
+            if peak > 8.:
+                failed.append(f'{name}_block_span={peak:.2f}>8.0')
+            if step > 12.:
+                failed.append(f'{name}_step_max={step:.2f}>12.0')
+            summaries.append(f'{name} block span {peak:.2f}/255, pixel step {step:.2f}/255')
+        summary = ', '.join(summaries)
     elif entry['mode'] == 'mirror_dolly':
         if any(meta.get('perPixelSamples') != entry['per_pixel_samples'] or not meta.get('reblur')
                or not meta.get('diffuseCache') or not meta.get('specularGI') for _, _, meta in loaded.values()):
@@ -573,8 +704,7 @@ def _run_temporal_view(
         # The block size and visibility limit match the lantern panel check.
         floor = np.stack([loaded[f][0][642:778, 676:1156].astype(np.float32) @ LUMA_WEIGHTS
                           for f in cap_frames if f <= 16])
-        patches = floor.reshape(len(floor), floor.shape[1] // 8, 8, floor.shape[2] // 8, 8).mean(axis=(2, 4))
-        held = float(np.ptp(patches, axis=0).max())
+        held = float(_block_spans(floor).max())
         if held > 8.:
             failed.append(f'reflected_floor_block={held:.2f}>8.0')
         # The cloud reflection is deterministic. Compare opposite directions
@@ -689,11 +819,12 @@ def _run_temporal_view(
             f'(px={stab["roi_pixels"]})'
         )
 
+    color_check = entry['mode'] in ('volume_color', 'terminator')
     check = {
-        'name': f'{view_id}_color' if entry['mode'] == 'volume_color' else f'{view_id}_stability',
+        'name': f'{view_id}_color' if color_check else f'{view_id}_stability',
         'view': view_id,
         'env': env_id,
-        'oracle': 'material_color' if entry['mode'] == 'volume_color' else 'temporal',
+        'oracle': 'material_color' if color_check else 'temporal',
         'passed': len(failed) == 0,
         'failed_checks': failed,
         'summary': summary,
@@ -719,7 +850,8 @@ def run_verify(
     required_views = {'lantern_base_return'}
     if KLOOFENDAL_HDR.is_file():
         required_views.update({'floor_and_mirror_return', 'iridescence_look', 'polished_volume', 'polished_dolly',
-                               'polished_dolly_half', 'polished_dolly_quarter', 'lantern_panel', 'lantern_panel_glints'})
+                               'polished_dolly_half', 'polished_dolly_quarter', 'lantern_panel', 'lantern_panel_glints',
+                               'sheen_terminator', 'metal_hold', 'metal_strafe'})
     missing_glint_path = any(v['view_id'] == 'lantern_panel_glints' and not v.get('camera_path') for v in temporal_views)
     if missing_glint_path or not required_views.issubset(v['view_id'] for v in temporal_views):
         generate(scene_cache)

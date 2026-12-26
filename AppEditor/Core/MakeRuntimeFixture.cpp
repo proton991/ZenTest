@@ -50,7 +50,7 @@ int main(int argc, char** argv)
                     setup.sourcePath                       = request.path;
                     setup.processingProfile                = request.profile;
                     setup.configurationDirectory           = Utf8(directory);
-                    setup.engineConfiguration              = "voxel_resolution=64\nshadow_map_resolution=256\n";
+                    setup.engineConfiguration              = "shadow_map_resolution=256\n";
                     setup.defaultEnvironment               = "papermill.ktx";
                     setup.rendering.scenePath              = request.path;
                     setup.rendering.normalizationCenter    = loaded.scene->normalizationCenter;

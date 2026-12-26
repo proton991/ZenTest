@@ -77,14 +77,27 @@ TEST_P(RasterComputeGPUTest, MaterialUploadsSkipOnlyMatchingDefaultMaps)
     EXPECT_EQ(uploaded.mrTexIndex, -1);
     EXPECT_EQ(uploaded.emissiveTexIndex, -1);
     EXPECT_EQ(uploaded.occlusionTexIndex, -1);
+    EXPECT_NE(static_cast<uint32_t>(uploaded.textureSampling.w) & ZEN_MATERIAL_STANDARD_HIT, 0u);
 
     // The occlusion default is red, so it is only neutral in its own slot.
     sg::MaterialData edited = authored;
     edited.bcTexIndex       = authored.occlusionTexIndex;
     EXPECT_TRUE(scene.UpdateMaterial(0, edited));
     EXPECT_EQ(uploaded.bcTexIndex, edited.bcTexIndex);
+    EXPECT_NE(static_cast<uint32_t>(uploaded.textureSampling.w) & ZEN_MATERIAL_STANDARD_HIT, 0u);
+
+    // Edits can change the BRDF without updating the authored feature flag.
+    edited.specularColorIor.w = 1.33f;
+    ASSERT_TRUE(scene.UpdateMaterial(0, edited));
+    EXPECT_EQ(static_cast<uint32_t>(uploaded.textureSampling.w) & ZEN_MATERIAL_STANDARD_HIT, 0u);
+    edited.specularColorIor        = authored.specularColorIor;
+    edited.iridescenceAnisotropy.z = 0.5f;
+    ASSERT_TRUE(scene.UpdateMaterial(0, edited));
+    EXPECT_EQ(static_cast<uint32_t>(uploaded.textureSampling.w) & ZEN_MATERIAL_STANDARD_HIT, 0u);
+    edited.iridescenceAnisotropy = authored.iridescenceAnisotropy;
     EXPECT_TRUE(scene.UpdateMaterial(0, authored));
     EXPECT_EQ(uploaded.bcTexIndex, -1);
+    EXPECT_NE(static_cast<uint32_t>(uploaded.textureSampling.w) & ZEN_MATERIAL_STANDARD_HIT, 0u);
 
     // PublishTextureBindings validates explicit physical slot maps, stages a remapped
     // material buffer, and preserves logical indices and sentinels on the CPU.
@@ -200,6 +213,7 @@ TEST_P(RasterComputeGPUTest, MaterialUploadsSkipOnlyMatchingDefaultMaps)
         EXPECT_EQ(gpu.featureTextures[0].properties.x,
                   static_cast<float>(permutedSlotValues[static_cast<size_t>(edited.featureTextures[0].properties.x)]));
         EXPECT_EQ(gpu.featureTextures[1].properties.x, -1.0f);
+        EXPECT_EQ(static_cast<uint32_t>(gpu.textureSampling.w) & ZEN_MATERIAL_STANDARD_HIT, 0u);
         EXPECT_EQ(gpu.mrTexIndex, -1);
         EXPECT_EQ(gpu.emissiveTexIndex, -1);
         EXPECT_EQ(gpu.occlusionTexIndex, -1);
@@ -275,8 +289,8 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
     scene.LoadSceneMaterials();
     scene.PrepareBuffers();
     RHIBuffer* readback = Buffer(sizeof(glm::uvec4), RHIBufferAllocateType::eCPURead);
-    RHIBuffer* original = scene.GetVoxelTriangleBuffer();
-    EXPECT_EQ(scene.GetVoxelTriangleCount(), 4u);
+    RHIBuffer* original = scene.GetTriangleRecordBuffer();
+    EXPECT_EQ(scene.GetTriangleRecordCount(), 4u);
     ASSERT_EQ(scene.GetInstanceTriangleRanges().size(), 2u);
     ExpectSceneTriangleRange(scene, 0, 0, 2, GI_STATIC);
     ExpectSceneTriangleRange(scene, 1, 2, 2, GI_STATIC);
@@ -293,7 +307,7 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
     EXPECT_NE(scene.GetShadowCasters()[0].bounds, casters[0].bounds);
     EXPECT_EQ(scene.GetShadowCasters()[1].revision, casters[1].revision);
     EXPECT_EQ(scene.GetShadowCasters()[1].bounds, casters[1].bounds);
-    EXPECT_EQ(scene.GetVoxelTriangleBuffer(), original);
+    EXPECT_EQ(scene.GetTriangleRecordBuffer(), original);
     ExpectSceneTriangleRange(scene, 0, 0, 2, GI_STATIC);
     ExpectSceneTriangleRange(scene, 1, 2, 2, GI_STATIC);
     EXPECT_EQ(scene.GetAABB(), sg::AABB(Vec3(-0.5f, -1, -0.5f), Vec3(2.5f, 1, 0.5f)));
@@ -301,9 +315,9 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
     vertices[2].pos.y = 0.75f;
     EXPECT_TRUE(scene.UpdateVertices(0, VectorView<const asset::Vertex>(vertices, 3)));
     EXPECT_TRUE(scene.CommitGeometryUpdates());
-    EXPECT_EQ(scene.GetVoxelTriangleBuffer(), original);
+    EXPECT_EQ(scene.GetTriangleRecordBuffer(), original);
     EXPECT_EQ(scene.GetAABB(), sg::AABB(Vec3(-0.5f, -1, -0.5f), Vec3(2.5f, 0.75f, 0.5f)));
-    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetVoxelTriangleBuffer(), readback), glm::uvec4(0, 0, 0, GI_STATIC));
+    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetTriangleRecordBuffer(), readback), glm::uvec4(0, 0, 0, GI_STATIC));
     EXPECT_GT(scene.GetShadowCasters()[0].revision, casters[0].revision);
     EXPECT_GT(scene.GetShadowCasters()[1].revision, casters[1].revision);
 
@@ -334,11 +348,11 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
     EXPECT_EQ(scene.GetShadowCasters()[0].rayVisibilityRevision, casters[0].rayVisibilityRevision);
     EXPECT_EQ(scene.GetMaterialRevisions()[0], scene.GetSurfaceRevision());
 
-    // A coverage change updates voxel geometry but keeps the same material assignment.
+    // A coverage change updates triangle records but keeps the same material assignment.
     material.baseColorFactor.a = 0.5f;
     EXPECT_TRUE(scene.UpdateMaterial(0, material));
     EXPECT_TRUE(scene.CommitGeometryUpdates());
-    EXPECT_EQ(scene.GetVoxelTriangleBuffer(), original);
+    EXPECT_EQ(scene.GetTriangleRecordBuffer(), original);
     EXPECT_GT(scene.GetShadowCasters()[0].revision, casters[0].revision);
     EXPECT_GT(scene.GetShadowCasters()[1].revision, casters[1].revision);
     EXPECT_GT(scene.GetShadowCasters()[0].rayVisibilityRevision, casters[0].rayVisibilityRevision);
@@ -351,7 +365,7 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
     ExpectSceneTriangleRange(scene, 1, 2, 2, GI_STATIC);
     EXPECT_GT(scene.GetShadowCasters()[0].revision, casters[0].revision);
     EXPECT_EQ(scene.GetShadowCasters()[1].revision, casters[1].revision);
-    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetVoxelTriangleBuffer(), readback), glm::uvec4(0, 0, 0, GI_DYNAMIC));
+    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetTriangleRecordBuffer(), readback), glm::uvec4(0, 0, 0, GI_DYNAMIC));
     casters = scene.GetShadowCasters();
     EXPECT_TRUE(scene.SetInstanceEnabled(0, false));
     ExpectSceneTriangleRange(scene, 0, 0, 2, GI_DYNAMIC);
@@ -360,7 +374,7 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
     EXPECT_GT(scene.GetShadowCasters()[0].revision, casters[0].revision);
     EXPECT_EQ(scene.GetShadowCasters()[0].bounds, sg::AABB());
     EXPECT_EQ(scene.GetShadowCasters()[1].revision, casters[1].revision);
-    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetVoxelTriangleBuffer(), readback), glm::uvec4(0, 0, 0, 0));
+    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetTriangleRecordBuffer(), readback), glm::uvec4(0, 0, 0, 0));
     EXPECT_EQ(scene.GetAABB(), sg::AABB(Vec3(-0.5f), Vec3(2.5f, 0.5f, 0.5f)));
     EXPECT_TRUE(scene.SetMaterialVariant(0));
     EXPECT_TRUE(scene.SetInstanceEnabled(0, true));
@@ -368,10 +382,10 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
     EXPECT_TRUE(scene.CommitGeometryUpdates());
     ExpectSceneTriangleRange(scene, 0, 0, 2, GI_DYNAMIC);
     EXPECT_NE(scene.GetShadowCasters()[0].bounds, sg::AABB());
-    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetVoxelTriangleBuffer(), readback), glm::uvec4(0, 0, 1, GI_DYNAMIC));
+    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetTriangleRecordBuffer(), readback), glm::uvec4(0, 0, 1, GI_DYNAMIC));
     EXPECT_TRUE(scene.SetMaterialVariant(-1));
     EXPECT_TRUE(scene.CommitGeometryUpdates());
-    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetVoxelTriangleBuffer(), readback), glm::uvec4(0, 0, 0, GI_DYNAMIC));
+    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetTriangleRecordBuffer(), readback), glm::uvec4(0, 0, 0, GI_DYNAMIC));
 
     // Authored visibility is observed by the animation path, independently of the explicit mask.
     source.GetAssetData().animations.emplace_back();
@@ -382,7 +396,7 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
         node.visible = visible;
         EXPECT_TRUE(scene.AdvanceAnimation(1.0f / 60.0f));
         EXPECT_TRUE(scene.CommitGeometryUpdates());
-        EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetVoxelTriangleBuffer(), readback),
+        EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetTriangleRecordBuffer(), readback),
                   glm::uvec4(0, 0, 0, visible ? GI_DYNAMIC : 0));
         ExpectSceneTriangleRange(scene, 0, 0, 2, visible ? GI_DYNAMIC : 0);
         EXPECT_GT(scene.GetShadowCasters()[0].revision, casters[0].revision);
@@ -459,7 +473,7 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
     // A rejected generation cannot publish staged masks/ranges or replace committed bounds.
     casters                                                                = scene.GetShadowCasters();
     const HeapVector<RenderScene::InstanceTriangleRange> ranges            = scene.GetInstanceTriangleRanges();
-    RHIBuffer*                                           committedRecords  = scene.GetVoxelTriangleBuffer();
+    RHIBuffer*                                           committedRecords  = scene.GetTriangleRecordBuffer();
     const uint64_t                                       committedRevision = scene.GetGeometryRevision();
     EXPECT_TRUE(scene.SetInstanceClass(0, GI_STATIC));
     EXPECT_TRUE(scene.SetInstanceEnabled(1, false));
@@ -467,8 +481,8 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
     overflow.pos.x         = std::numeric_limits<float>::max();
     EXPECT_TRUE(scene.UpdateVertices(0, MakeVecView(&overflow, 1)));
     EXPECT_FALSE(scene.CommitGeometryUpdates());
-    EXPECT_EQ(scene.GetVoxelTriangleBuffer(), committedRecords);
-    EXPECT_EQ(scene.GetVoxelTriangleCount(), 4u);
+    EXPECT_EQ(scene.GetTriangleRecordBuffer(), committedRecords);
+    EXPECT_EQ(scene.GetTriangleRecordCount(), 4u);
     EXPECT_EQ(scene.GetGeometryRevision(), committedRevision);
     for (uint32_t instance = 0; instance < 2; ++instance)
     {
@@ -525,13 +539,13 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRangesPreserveSubmeshOrderAndEmptyInst
     data.pIndices    = indices;
     data.numVertices = 3;
     data.numIndices          = 9;
-    data.deferVoxelTriangles = true;
+    data.deferTriangleRecords = true;
     RenderScene scene(device, data);
     EXPECT_TRUE(scene.GetInstanceTriangleRanges().empty());
     scene.LoadSceneMaterials();
     scene.PrepareBuffers();
     ASSERT_EQ(scene.GetInstanceTriangleRanges().size(), 3u);
-    EXPECT_EQ(scene.GetVoxelTriangleCount(), 2u);
+    EXPECT_EQ(scene.GetTriangleRecordCount(), 2u);
     ExpectSceneTriangleRange(scene, 0, 0, 2, GI_STATIC);
     ExpectSceneTriangleRange(scene, 1, 2, 0, GI_STATIC);
     ExpectSceneTriangleRange(scene, 2, 2, 0, GI_STATIC);
@@ -539,19 +553,19 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRangesPreserveSubmeshOrderAndEmptyInst
     ASSERT_EQ(records.size(), 2u);
     EXPECT_EQ(records[0], glm::uvec4(0, 0, 0, GI_STATIC));
     EXPECT_EQ(records[1], glm::uvec4(5, 0, 0, GI_STATIC));
-    EXPECT_EQ(scene.GetVoxelTriangleBuffer(), nullptr);
-    ASSERT_TRUE(scene.PrepareVoxelTriangles());
+    EXPECT_EQ(scene.GetTriangleRecordBuffer(), nullptr);
+    ASSERT_TRUE(scene.PrepareTriangleRecords());
     RHIBuffer* readback = Buffer(sizeof(glm::uvec4), RHIBufferAllocateType::eCPURead);
-    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetVoxelTriangleBuffer(), readback), records[0]);
+    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetTriangleRecordBuffer(), readback), records[0]);
     EXPECT_TRUE(scene.SetInstanceEnabled(1, false));
     ExpectSceneTriangleRange(scene, 1, 2, 0, GI_STATIC);
     EXPECT_TRUE(scene.CommitGeometryUpdates());
     ExpectSceneTriangleRange(scene, 1, 2, 0, 0);
-    EXPECT_EQ(scene.GetVoxelTriangleBuffer(), nullptr);
+    EXPECT_EQ(scene.GetTriangleRecordBuffer(), nullptr);
     ASSERT_TRUE(scene.SetInstanceEnabled(0, false));
     ASSERT_TRUE(scene.CommitGeometryUpdates());
-    ASSERT_TRUE(scene.PrepareVoxelTriangles());
-    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetVoxelTriangleBuffer(), readback), glm::uvec4(0, 0, 0, 0));
+    ASSERT_TRUE(scene.PrepareTriangleRecords());
+    EXPECT_EQ(ReadSceneTriangleRecord(device, scene.GetTriangleRecordBuffer(), readback), glm::uvec4(0, 0, 0, 0));
     scene.Destroy();
 
     sg::Scene emptySource;
@@ -568,8 +582,8 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRangesPreserveSubmeshOrderAndEmptyInst
     emptyScene.PrepareBuffers();
     ASSERT_EQ(emptyScene.GetInstanceTriangleRanges().size(), 1u);
     ExpectSceneTriangleRange(emptyScene, 0, 0, 0, GI_STATIC);
-    EXPECT_EQ(emptyScene.GetVoxelTriangleCount(), 0u);
-    EXPECT_EQ(emptyScene.GetVoxelTriangleBuffer(), nullptr);
+    EXPECT_EQ(emptyScene.GetTriangleRecordCount(), 0u);
+    EXPECT_EQ(emptyScene.GetTriangleRecordBuffer(), nullptr);
     EXPECT_TRUE(emptyScene.SetInstanceEnabled(0, false));
     EXPECT_TRUE(emptyScene.CommitGeometryUpdates());
     ExpectSceneTriangleRange(emptyScene, 0, 0, 0, 0);
@@ -621,7 +635,7 @@ TEST_P(RasterComputeGPUTest, BakedFbxMorphAndSkinPosesReachGpuGeometry)
             }
             EXPECT_TRUE(casterChanged);
         }
-        EXPECT_GT(scene.GetVoxelTriangleCount(), 0u);
+        EXPECT_GT(scene.GetTriangleRecordCount(), 0u);
         device->NextFrame();
     }
     scene.Destroy();
