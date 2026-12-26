@@ -475,6 +475,70 @@ def _lantern_bounce(directory, setup, exe):
     return check, build_provenance(exe, path, [command], meta)
 
 
+def _sponza_floor_return(directory, setup, exe):
+    """A dominant lamp must not leave bright patches on newly exposed floor tiles."""
+    directory.mkdir(exist_ok=True)
+    setup = deepcopy(setup)
+    eye = np.array([.2826811, -.21805711, -.13176888])
+    target = np.array([-.4934978, -.37158924, -.9418961])
+    delta = target - eye
+    setup['camera'].update(eye=eye.tolist(), target=target.tolist(), sceneScale=float(np.linalg.norm(delta)),
+                           verticalFovDegrees=70., aspect=16 / 9)
+    setup['run'].update(windowWidth=1920, windowHeight=1080, renderWidth=1920, renderHeight=1080)
+    rendering = setup['rendering']
+    lamp = next(entry['light'] for entry in rendering['lights'] if entry['id'] == 3)
+    lamp['intensity'] = 63. * rendering['normalizationScale'] ** 2
+
+    # Sweep both ways at 15 degrees per frame, then cut away and back.
+    # End with independent holds at the two poses just before each return.
+    keys = []
+    for frame in range(1, 361):
+        if frame <= 240:
+            steps = max(0, min(12, frame - 96, 144 - frame)) - max(0, min(12, frame - 168, 216 - frame))
+        elif frame <= 296:
+            steps = 12 if frame <= 264 else 0
+        else:
+            steps = 1 if frame <= 328 else -1
+        angle = np.pi * steps / 12
+        c, s = np.cos(angle), np.sin(angle)
+        x, y, z = delta
+        look = eye + [c * x + s * z, y, -s * x + c * z] if steps else target
+        keys.append(dict(frame=frame, eye=eye.tolist(), target=look.tolist()))
+    setup_path, path, prefix = directory / 'return.zenrender', directory / 'camera.json', directory / 'color'
+    write_json(setup_path, setup)
+    write_json(path, {'keys': keys})
+    pairs = [(143, 328), (215, 360), (265, 96), (266, 96)]
+    frames = sorted({264, *(f for pair in pairs for f in pair)})
+    command = run_zenapp([f'--setup={setup_path}', f'--camera-path={path}', '--frames=360', '--warmup-frames=0',
+                          '--fixed-step', '--windowed', '--width=1920', '--height=1080', '--vsync=0', '--no-ui',
+                          '--async-compute=0', '--backend=hardware', '--gi-preset=optimal', f'--capture={prefix}',
+                          '--capture-frames=' + ','.join(map(str, frames))], directory / 'zenapp.log', exe=exe)
+    luminance, poses = {}, {}
+    for frame in frames:
+        rgb, meta = _native_pixels(prefix, frame)
+        if ((meta['giWidth'], meta['giHeight']) != (1920, 1080) or meta['perPixelSamples'] != 1
+                or not meta['reblur'] or not meta['perPixelReSTIR'] or meta['temporalAAResolved']):
+            raise ValueError('Unexpected Sponza floor return sampling configuration.')
+        poses[frame] = tuple(meta['projectionViewBits'])
+        luminance[frame] = rgb[600:] @ np.asarray(LUMA_WEIGHTS, dtype=np.float32)
+    if len(set(poses.values())) != 4 or any(poses[a] != poses[b] for a, b in pairs):
+        raise ValueError('Sponza floor return needs distinct turns and matching held poses.')
+
+    # Measure coherent brightening over the ground, allowing isolated one-sample noise.
+    peaks = {}
+    for frame, held in pairs:
+        diff = luminance[frame] - luminance[held]
+        peaks[frame] = float(diff.reshape(24, 20, 96, 20).mean(axis=(1, 3)).max())
+    peak = max(peaks.values())
+    failed = ['floor_flash'] if peak > 8. else []
+    check = dict(name='sponza_floor_return', view='sponza_wall_flicker', env='kloofendal_sun', oracle='temporal',
+                 passed=not failed, failed_checks=failed, peak_patch_8bit=peak, frame_peaks_8bit=peaks,
+                 summary=f'63 cd, peak 20x20 floor brightening {peak:.2f}/255 (limit 8)')
+    provenance = build_provenance(exe, setup_path, [command], meta)
+    provenance['cameraPathSHA256'] = file_sha256(path)
+    return check, provenance
+
+
 def _lantern_floor_shadow(directory, setup, exe):
     """The entrance lantern crossbar casts a continuous, roughly three-pixel shadow at 4K."""
     directory.mkdir(exist_ok=True)
@@ -558,6 +622,8 @@ def run_wall_flicker(view, directory, scene_cache, exe):
         checks.extend(bright_checks)
         bounce, provenance['lanternBounce'] = _lantern_bounce(directory / 'bounce', setup, exe)
         checks.append(bounce)
+        ground, provenance['floorReturn'] = _sponza_floor_return(directory / 'return', setup, exe)
+        checks.append(ground)
         floor, provenance['lanternFloor'] = _lantern_floor_shadow(directory / 'floor', setup, exe)
         checks.append(floor)
         interior, provenance['interiorHistory'] = _interior_history(directory / 'interior', setup, exe)

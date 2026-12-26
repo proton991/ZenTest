@@ -183,7 +183,7 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
         ZEN_NEW() ComputeFileSP(device, "DiffuseConnectionCheckSP", "GI/Calibration/diffuse_connection_check.comp.spv"));
     constexpr uint32_t               samples = 16384u;
     constexpr uint32_t               roots   = 64u;
-    constexpr uint32_t               bytes   = (10u * samples + roots) * sizeof(Vec4);
+    constexpr uint32_t               bytes   = (11u * samples + roots) * sizeof(Vec4);
     RHIFlags<RHIBufferUsageFlagBits> storage;
     storage.SetFlags(RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer);
     RHIBuffer* output   = Buffer(bytes, storage, nullptr, RHIBufferAllocateType::eGPU);
@@ -204,10 +204,10 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
     ASSERT_TRUE(device->ExecuteRenderGraph(graph));
     device->WaitForIdle();
     const HeapVector<Vec4> results = ReadStaticBuffer<Vec4>(readback);
-    ASSERT_EQ(results.size(), 10u * samples + roots);
+    ASSERT_EQ(results.size(), 11u * samples + roots);
     for (uint32_t root = 0; root < roots; ++root)
     {
-        const Vec4& covered = results[10u * samples + root];
+        const Vec4& covered = results[11u * samples + root];
         EXPECT_EQ(covered, Vec4(1)) << "Missing cache root or locked proposal at pixel " << root
                                     << " (full, half, quarter, partial quarter tile)";
     }
@@ -220,6 +220,7 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
     glm::dvec4 warped(0);
     glm::dvec4 glossySide(0);
     glm::dvec4 imagePatch(0);
+    glm::dvec4 competing(0);
     glm::dvec4 virtualLight(0);
     for (uint32_t index = 0; index < samples; ++index)
     {
@@ -231,8 +232,9 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
         virtualLight       += glm::dvec4(results[5u * samples + index]);
         side               += glm::dvec4(results[6u * samples + index]);
         warped             += glm::dvec4(results[7u * samples + index]);
-        glossySide         += glm::dvec4(results[8u * samples + index]);
-        imagePatch         += glm::dvec4(results[9u * samples + index]);
+        glossySide          += glm::dvec4(results[8u * samples + index]);
+        imagePatch          += glm::dvec4(results[9u * samples + index]);
+        competing           += glm::dvec4(results[10u * samples + index]);
         ASSERT_GE(result.w, 0.0f) << "Invalid cosine sample, blocked light leak or emission weighted by albedo";
         mean += glm::dvec4(result);
     }
@@ -255,6 +257,14 @@ TEST_P(RayQueryIntegrationTest, PerPixelDiffuseConnectionsPreserveEnergy)
     EXPECT_NEAR(cache.y, 1.0, .02);
     EXPECT_NEAR(cache.z, 1.0, .02);
     EXPECT_LT(cache.w, 200.0);
+    // Both weaker lamp cores have a known cosine integral. The sum of
+    // their normalized second moments is about 161 for the bounded
+    // inverse-square proposal, over 680 for uniform enclosure cones.
+    competing /= double(samples);
+    EXPECT_NEAR(competing.x, 1.0, .003);
+    EXPECT_NEAR(competing.y, 1.0, .02);
+    EXPECT_NEAR(competing.z, 1.0, .02);
+    EXPECT_LT(competing.w, 200.);
     // Differential form factor to a parallel rectangle at unit distance.
     // Integrate z^2/(pi*r^4) over [-a,a] x [-b,b] independently of the sampler.
     const double a = 0.5, b = 0.25;
