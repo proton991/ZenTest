@@ -92,11 +92,14 @@ TEST_P(RayQueryIntegrationTest, SceneSnapshotsTrackOpacityDeformationMotionAndRe
             }
             if (frame == 2)
             {
+                // A lobe edit must change the hit program even when the BLAS is reused.
+                material.clearcoatSheenSpecular.x = 0.5f;
                 material.materialProperties.z = 0;
                 ASSERT_TRUE(scene.UpdateMaterial(0, material));
             }
             if (frame == 3)
             {
+                material.clearcoatSheenSpecular.x = 0.0f;
                 material.materialProperties.z = 1;
                 ASSERT_TRUE(scene.UpdateMaterial(0, material));
                 for (asset::Vertex& vertex : vertices)
@@ -147,12 +150,18 @@ TEST_P(RayQueryIntegrationTest, SceneSnapshotsTrackOpacityDeformationMotionAndRe
             RenderGraph& graph = *device->GetCurrentFrameRDG();
             ASSERT_TRUE(graph.Begin());
             ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
-            if (frame == 10)
+            if (frame == 2 || frame == 10)
             {
+                EXPECT_EQ(queries.HasOnlyStandardHitMaterials(), frame != 2);
                 ASSERT_TRUE(graph.End()) << graph.GetResult().message;
                 queries.OnRenderGraphExecuted(RenderFrameResult::eDeclined);
+                EXPECT_TRUE(queries.HasOnlyStandardHitMaterials());
                 ASSERT_TRUE(graph.Begin());
                 ASSERT_TRUE(queries.BuildRenderGraph(graph, scene));
+            }
+            if (frame >= 1 && frame <= 3)
+            {
+                EXPECT_EQ(queries.HasOnlyStandardHitMaterials(), frame != 2);
             }
             const bool ordinaryAlphaEdit = frame >= 10 && !device->GetGPUInfo().rayQuery.opacityMicromap;
             EXPECT_EQ(queries.GetBuildStatistics().built, ordinaryAlphaEdit ? 0u : built[frame]);

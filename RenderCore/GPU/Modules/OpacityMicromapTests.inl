@@ -357,12 +357,9 @@ TEST_P(RayQueryIntegrationTest, SceneOpacityMicromapExcludesBlendAndTransmissive
                 v.normal = Vec4(0, 0, 1, 0);
                 v.color  = Vec4(1.0f);
                 v.uv0    = uv[c];
-                // Both ranges introduce the same two patterns in the same
-                // order, then assign them to different triangles.
-                if (tri % kTrianglesPerMapping == 1 || tri > kTrianglesPerMapping + 1)
-                {
-                    v.uv0.x *= 0.5f;
-                }
+                // The second range sees the same patterns in a different order.
+                const uint32_t pattern  = (tri % kTrianglesPerMapping + tri / kTrianglesPerMapping) % 3u;
+                v.uv0.x                *= 1.0f - 0.25f * static_cast<float>(pattern);
                 indices.push_back(static_cast<uint32_t>(vertices.size()));
                 vertices.push_back(v);
             }
@@ -421,7 +418,7 @@ TEST_P(RayQueryIntegrationTest, SceneOpacityMicromapExcludesBlendAndTransmissive
         geometry.pVertexBuffer = scene.GetVertexBuffer();
         geometry.pIndexBuffer  = scene.GetIndexBuffer();
         geometry.vertexCount   = static_cast<uint32_t>(vertices.size());
-        geometry.vertexStride  = sizeof(asset::Vertex);
+        geometry.vertexStride  = sizeof(SceneVertex);
         geometry.indexCount    = kTrianglesPerMapping * 3;
         geometry.opaque        = false;
 
@@ -468,11 +465,31 @@ TEST_P(RayQueryIntegrationTest, SceneOpacityMicromapExcludesBlendAndTransmissive
         ASSERT_TRUE(graph.Begin());
         other->Record(graph, scene, scratch, scratchOff);
         maskOmm->Record(graph, scene, scratch, scratchOff);
+        // Sharing the bake must not change which coverage each primitive uses.
+        constexpr uint32_t patternBytes = 3u * sizeof(uint32_t);
+        RHIBuffer*         mappings =
+            Buffer(2u * patternBytes, RHIFlags<RHIBufferUsageFlagBits>(RHIBufferUsageFlagBits::eTransferDstBuffer), nullptr,
+                   RHIBufferAllocateType::eCPURead);
+        ASSERT_NE(mappings, nullptr);
+        graph.GetResourceManager()->ImportBuffer(first.pOpacityIndexBuffer, RDGImportContents::eDefined);
+        graph.GetResourceManager()->ImportBuffer(reordered.pOpacityIndexBuffer, RDGImportContents::eDefined);
+        graph.AddTransferPass("ReadFirstMapping").CopyBuffer(first.pOpacityIndexBuffer, mappings, {0, 0, patternBytes});
+        graph.AddTransferPass("ReadOtherMapping")
+            .CopyBuffer(reordered.pOpacityIndexBuffer, mappings, {0, patternBytes, patternBytes});
         ASSERT_TRUE(graph.End()) << graph.GetResult().message;
         ASSERT_TRUE(device->ExecuteRenderGraph(graph));
         other->OnExecuted(RenderFrameResult::eSubmitted);
         other.Reset();
         device->WaitForIdle();
+        const HeapVector<uint32_t> coverage = ReadStaticBuffer<uint32_t>(mappings);
+        ASSERT_EQ(coverage.size(), 6u);
+        EXPECT_NE(coverage[0], coverage[1]);
+        EXPECT_NE(coverage[1], coverage[2]);
+        EXPECT_NE(coverage[2], coverage[0]);
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            EXPECT_EQ(coverage[3 + i], coverage[(i + 1) % 3]);
+        }
         maskOmm->PollBuild();
         EXPECT_EQ(maskOmm->GetBufferBytes(), first.pOpacityIndexBuffer->GetRequiredSize());
         EXPECT_EQ(maskOmm->GetStructure(), first.pOpacityMicromap);

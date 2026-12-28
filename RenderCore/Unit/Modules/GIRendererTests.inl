@@ -94,7 +94,7 @@ TEST_F(RenderCoreTest, DenseLocalFieldRespectsPoolPackingAndRefreshBudget)
 
 TEST_F(RenderCoreTest, DistanceFieldDerivedCapacitiesFitNativeAllocationBudget)
 {
-    sceneInputs.vertices  = Buffer(sizeof(asset::Vertex));
+    sceneInputs.vertices  = Buffer(sizeof(SceneVertex));
     sceneInputs.indices   = Buffer();
     sceneInputs.nodes     = Buffer();
     sceneInputs.materials = Buffer();
@@ -188,7 +188,7 @@ TEST_F(RenderCoreTest, DistanceFieldDerivedCapacitiesFitNativeAllocationBudget)
 
 TEST_F(RenderCoreTest, DistanceFieldSuspendDropsAnUnfinishedBuildAndFreesItsScratch)
 {
-    sceneInputs.vertices  = Buffer(sizeof(asset::Vertex));
+    sceneInputs.vertices  = Buffer(sizeof(SceneVertex));
     sceneInputs.indices   = Buffer();
     sceneInputs.nodes     = Buffer();
     sceneInputs.materials = Buffer();

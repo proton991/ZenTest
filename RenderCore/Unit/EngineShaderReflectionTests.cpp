@@ -5,6 +5,7 @@
 #include "Platform/FileSystem.h"
 #include <gtest/gtest.h>
 #include "AssetLib/Types.h"
+#include "ZenRender/Scene/SceneVertex.h"
 #include "ZenRender/Features/Shared/GI.h"
 #include "ZenRender/Features/Shared/PerPixelGI.h"
 #include "ZenRender/Features/Shared/RadianceCache.h"
@@ -225,23 +226,21 @@ TEST(ShaderReflectionTests, TemporalReSTIRReadsHistoryAndWritesAnIndependentRese
     ExpectWritable(spatial, "diffuseBounce", true);
 }
 
-TEST(ShaderReflectionTests, GBufferKeepsTheFullSceneVertexStride)
+TEST(ShaderReflectionTests, GBufferMatchesTheSceneVertexStride)
 {
     const RHIShaderGroupInfo gbuffer = ReflectStage(RHIShaderStage::eVertex, "SceneRenderer/offscreen.vert.spv");
 
-    EXPECT_EQ(gbuffer.vertexBindingStride, sizeof(asset::Vertex));
+    EXPECT_EQ(gbuffer.vertexBindingStride, sizeof(rc::SceneVertex));
 }
 
 TEST(ShaderReflectionTests, SceneShadowsKeepTheMeshVertexLayoutAndUniformContract)
 {
     const RHIShaderGroupInfo shadow = ReflectStage(RHIShaderStage::eVertex, "ShadowMapping/scene_shadow.vert.spv");
 
-    EXPECT_EQ(shadow.vertexBindingStride, sizeof(asset::Vertex));
+    EXPECT_EQ(shadow.vertexBindingStride, sizeof(rc::SceneVertex));
 
-    const size_t offsets[] = {offsetof(asset::Vertex, pos),     offsetof(asset::Vertex, normal),
-                              offsetof(asset::Vertex, tangent), offsetof(asset::Vertex, uv0),
-                              offsetof(asset::Vertex, uv1),     offsetof(asset::Vertex, joint0),
-                              offsetof(asset::Vertex, weight0), offsetof(asset::Vertex, color)};
+    const size_t offsets[] = {offsetof(rc::SceneVertex, pos), offsetof(rc::SceneVertex, normal),
+                              offsetof(rc::SceneVertex, tangent), offsetof(rc::SceneVertex, color)};
 
     ASSERT_EQ(shadow.vertexInputAttributes.size(), std::size(offsets));
 

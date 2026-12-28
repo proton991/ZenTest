@@ -241,6 +241,34 @@ TEST_P(AsyncUploadTest, FrameSubmissionKeepsUploadWaitAndOrdersLaterTransfer)
     device->DestroyBuffer(output);
 }
 
+TEST_P(AsyncUploadTest, PackedVertexRangesStayWholeAcrossStagingBlocks)
+{
+    // A block holds one GPU record and part of another. Start after the
+    // first CPU vertex so source and destination offsets cannot coincide.
+    StagingBufferManager manager(*device, 96, 192);
+    StagingUploadQueue   queue(device, &manager, 16);
+    constexpr uint32_t   stride = sizeof(SceneVertex);
+    TestBuffer*          target = Buffer(2 * stride + 4);
+    asset::Vertex        vertices[3]{};
+    vertices[1].pos           = Vec4(1, 2, 3, 1);
+    vertices[2].color         = Vec4(0.25f, 0.5f, 0.75f, 1);
+    const BufferSource source = SceneVertexSource(vertices);
+    EXPECT_FALSE(queue.EnqueueBuffer(target, 4, 2 * stride, source, false, 2 * stride));
+    EXPECT_FALSE(queue.EnqueueBuffer(target, 4, stride - 4, source));
+    EXPECT_FALSE(queue.HasPending());
+    ASSERT_TRUE(queue.EnqueueBuffer(target, 4, 2 * stride, source, false, stride));
+    vertices[1].pos = Vec4(0);
+    ASSERT_TRUE(queue.Flush());
+    device->FlushRHIThread();
+    SceneVertex result[2];
+    std::memcpy(result, target->bytes.data() + 4, sizeof(result));
+    EXPECT_EQ(result[0].pos, Vec4(1, 2, 3, 1));
+    EXPECT_EQ(result[1].color, vertices[2].color);
+    queue.Destroy();
+    manager.Destroy();
+    device->DestroyBuffer(target);
+}
+
 TEST_P(AsyncUploadTest, StreamingBufferBatchIsAtomicAndRetiresTogether)
 {
     StagingBufferManager            manager(*device, 64, 64);

@@ -8,6 +8,18 @@ void CaptureSceneBuffer(RenderGraph& graph, RHIBuffer* input, RHIBuffer* output)
 }
 
 
+bool MatchesSceneVertices(const HeapVector<uint8_t>& bytes, const HeapVector<asset::Vertex>& vertices)
+{
+    bool matches = vertices.size() <= bytes.size() / sizeof(SceneVertex);
+    for (size_t i = 0; matches && i < vertices.size(); ++i)
+    {
+        const asset::Vertex& v = vertices[i];
+        const SceneVertex    expected{v.pos, v.normal, v.tangent, v.color};
+        matches = std::memcmp(bytes.data() + i * sizeof(SceneVertex), &expected, sizeof(SceneVertex)) == 0;
+    }
+    return matches;
+}
+
 void RegisterTriangleCheck(RenderDevice* device)
 {
     device->GetShaderProgramManager().StoreProgram(
@@ -459,9 +471,8 @@ TEST_P(RasterComputeGPUTest, SceneTriangleRecordsFollowMasksAndMaterialsAcrossPo
         const HeapVector<Vec2>    gpuUV        = ReadStaticBuffer<Vec2>(snapshots[2]);
         const HeapVector<uint8_t> gpuMaterials = ReadStaticBuffer<uint8_t>(snapshots[3]);
         const HeapVector<uint8_t> gpuPrevious  = ReadStaticBuffer<uint8_t>(snapshots[4]);
-        EXPECT_EQ(
-            std::memcmp(gpuVertices.data(), scene.GetVertices().data(), scene.GetVertices().size() * sizeof(asset::Vertex)), 0);
-        EXPECT_EQ(std::memcmp(gpuPrevious.data(), previousVertices.data(), previousVertices.size() * sizeof(asset::Vertex)), 0);
+        EXPECT_TRUE(MatchesSceneVertices(gpuVertices, scene.GetVertices()));
+        EXPECT_TRUE(MatchesSceneVertices(gpuPrevious, previousVertices));
         EXPECT_EQ(std::memcmp(gpuNodes.data(), &node.GetData(), sizeof(sg::NodeData)), 0);
         EXPECT_EQ(std::memcmp(gpuNodes.data() + sizeof(sg::NodeData), &sharedNode.GetData(), sizeof(sg::NodeData)), 0);
         EXPECT_EQ(Vec2(gpuUV[1]), vertices[0].uv0);
@@ -622,10 +633,10 @@ TEST_P(RasterComputeGPUTest, BakedFbxMorphAndSkinPosesReachGpuGeometry)
         device->FlushRHIThread();
         device->WaitForIdle();
         const HeapVector<uint8_t> gpu = ReadStaticBuffer<uint8_t>(readback);
-        EXPECT_EQ(std::memcmp(gpu.data(), scene.GetVertices().data(), scene.GetVertices().size() * sizeof(asset::Vertex)), 0);
+        EXPECT_TRUE(MatchesSceneVertices(gpu, scene.GetVertices()));
         if (step > 0)
         {
-            EXPECT_NE(std::memcmp(gpu.data(), initial.data(), initial.size() * sizeof(asset::Vertex)), 0);
+            EXPECT_FALSE(MatchesSceneVertices(gpu, initial));
             bool casterChanged = false;
             for (size_t instance = 0; instance < casters.size(); ++instance)
             {

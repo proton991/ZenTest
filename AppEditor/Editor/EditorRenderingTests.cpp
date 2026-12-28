@@ -1518,11 +1518,11 @@ TEST(EditorMeshPreviewShader, DeclaresTheSceneVertexLayoutAndSharedConstants)
     ASSERT_TRUE(RHIShaderUtil::ReflectShaderGroupInfo(spirv, RHIGPUInfo{}.maxBoundDescriptorSets, info));
 
     // The preview binds the scene vertex buffer, so the reflected stride must match it.
-    EXPECT_EQ(info.vertexInputAttributes.size(), 8u);
+    EXPECT_EQ(info.vertexInputAttributes.size(), 4u);
 
-    EXPECT_EQ(info.vertexBindingStride, sizeof(asset::Vertex));
+    EXPECT_EQ(info.vertexBindingStride, sizeof(rc::SceneVertex));
 
-    EXPECT_EQ(info.vertexInputAttributes[1].offset, offsetof(asset::Vertex, normal));
+    EXPECT_EQ(info.vertexInputAttributes[1].offset, offsetof(rc::SceneVertex, normal));
 
     // View-projection, eye and mode.
     EXPECT_EQ(info.pushConstants.size, 84u);

@@ -3624,8 +3624,7 @@ TEST(RenderCoreSceneInputTest, BufferLimitsRejectContentBeforeAllocationOrCountN
 
     EXPECT_TRUE(RenderScene::GetResourceError(gpu, scene, 3, 3).empty());
 
-    EXPECT_NE(RenderScene::GetResourceError(gpu, scene, 4096 / sizeof(asset::Vertex) + 1, 3).find("vertices"),
-              std::string::npos);
+    EXPECT_NE(RenderScene::GetResourceError(gpu, scene, 4096 / sizeof(SceneVertex) + 1, 3).find("vertices"), std::string::npos);
 
     EXPECT_NE(RenderScene::GetResourceError(gpu, scene, 3, 1025).find("indices"), std::string::npos);
 

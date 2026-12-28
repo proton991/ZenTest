@@ -6,14 +6,14 @@ TEST_F(RenderCoreTest, BuiltinCubeHasUnitBoundsAndOutwardTriangles)
     EXPECT_EQ(cube.GetAABB().GetMax(), Vec3(0.5f));
     TestBuffer* vertices = static_cast<TestBuffer*>(cube.GetVertexBuffer());
     TestBuffer* indices  = static_cast<TestBuffer*>(cube.GetIndexBuffer());
-    ASSERT_EQ(vertices->bytes.size(), 24 * sizeof(asset::Vertex));
+    ASSERT_EQ(vertices->bytes.size(), 24 * sizeof(SceneVertex));
     ASSERT_EQ(indices->bytes.size(), 36 * sizeof(uint32_t));
     device->NextFrame();
-    asset::Vertex geometry[24]{};
+    SceneVertex   geometry[24]{};
     uint32_t      corners[36]{};
     std::memcpy(geometry, vertices->bytes.data(), sizeof(geometry));
     std::memcpy(corners, indices->bytes.data(), sizeof(corners));
-    for (const asset::Vertex& vertex : geometry)
+    for (const SceneVertex& vertex : geometry)
     {
         EXPECT_FLOAT_EQ(std::abs(vertex.pos.x), 0.5f);
         EXPECT_FLOAT_EQ(std::abs(vertex.pos.y), 0.5f);
