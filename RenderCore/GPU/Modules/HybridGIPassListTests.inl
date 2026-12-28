@@ -65,7 +65,9 @@ std::string CaptureLiveScenePasses(RenderDevice&     device,
         {
             EXPECT_EQ(node.instanceLabel.ToString(), "GBuffer");
         }
-        else if (node.name == "PerPixelDiffuseShade")
+        else if (node.name == "PerPixelDiffuseShade" || node.name == "PerPixelDiffuseLighting"
+                 || node.name == "PerPixelDiffuseLayers" || node.name == "PerPixelSpecularLighting"
+                 || node.name == "PerPixelReSTIRTemporal")
         {
             EXPECT_EQ(node.instanceLabel.ToString(), "PerPixelGI");
         }
@@ -468,6 +470,7 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                                                 RDGDependencyReason::eWriteAfterRead),
                           0u);
             }
+            EXPECT_EQ(passes.find("PerPixelReSTIRTemporal"), std::string::npos);
             EXPECT_GE(CountPassDependencies(*device, "PerPixelDiffuseTrace", "PerPixelDiffuseShade"), 1u);
             EXPECT_GE(CountPassDependencies(*device, "PerPixelDiffuseShade", "SceneLighting"), 2u);
             EXPECT_EQ(passes.find("WorldCacheResolve"), std::string::npos);
@@ -549,15 +552,50 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                 EXPECT_EQ(passes.find("Pre-pass") != std::string::npos, step != 3);
 
                 EXPECT_EQ(passes.find("PerPixelReSTIR,"), std::string::npos);
+                // All six frames use the cache and ReSTIR, with no lighting edit
+                // requiring both traces before the cache can resolve.
+                const bool  fused    = device->GetGPUInfo().rayTracing.invocationReorder != RHIShaderInvocationReorder::eNone;
+                const bool  specular = settings.lighting.specularOcclusion;
+                const char* diffuse  = fused ? "PerPixelDiffuseLighting" : "PerPixelDiffuseShade";
+                EXPECT_EQ(passes.find("PerPixelDiffuseTrace") != std::string::npos, !fused);
+                EXPECT_EQ(passes.find("PerPixelDiffuseShade") != std::string::npos, !fused);
+                EXPECT_EQ(passes.find("PerPixelSpecularTrace") != std::string::npos, !fused && specular);
+                EXPECT_EQ(passes.find("PerPixelSpecularShade") != std::string::npos, !fused && specular);
+                EXPECT_EQ(passes.find("PerPixelSpecularLighting") != std::string::npos, fused && specular);
+                EXPECT_EQ(passes.find("PerPixelReSTIRTemporal") != std::string::npos, fused);
+                const char* temporal = fused ? "PerPixelReSTIRTemporal" : diffuse;
+                // The first two frames have four alpha layers. Switching the same
+                // geometry to cutouts must remove both queue stages immediately.
+                const bool layered = fused && step < 2;
+                EXPECT_EQ(passes.find("DiffuseLayerSetup") != std::string::npos, layered);
+                EXPECT_EQ(passes.find("PerPixelDiffuseLayers") != std::string::npos, layered);
+                if (layered)
+                {
+                    // The indirect count and the emitted addresses must both be visible.
+                    EXPECT_GE(CountPassDependencies(*device, diffuse, "PerPixelDiffuseLayers"), 2u);
+                }
+                if (fused)
+                {
+                    // Temporal reuse reads completed weights and updates the draw and bounce image in place.
+                    const char* fresh = layered ? "PerPixelDiffuseLayers" : diffuse;
+                    EXPECT_EQ(CountPassDependencies(*device, fresh, temporal), 1u);
+                    EXPECT_EQ(CountPassDependencies(*device, fresh, temporal, RDGDependencyReason::eWriteAfterWrite), 2u);
+                    EXPECT_GE(CountPassDependencies(*device, diffuse, "DiffuseCacheUpdate"), 1u);
+                }
                 if (step == 4)
                 {
-                    EXPECT_GE(CountPassDependencies(*device, "PerPixelDiffuseShade", "PerPixelReSTIRSpatial"), 1u);
+                    EXPECT_GE(CountPassDependencies(*device, temporal, "PerPixelReSTIRSpatial"), 1u);
                 }
                 EXPECT_EQ(passes.find("PerPixelReSTIRSpatial") != std::string::npos, step == 4);
-                const char* producer = step == 4 ? "PerPixelReSTIRSpatial" : "PerPixelDiffuseShade";
+                const char* producer = step == 4 ? "PerPixelReSTIRSpatial" : temporal;
                 const char* consumer = step >= 4 ? "PerPixelReconstruct" : "REBLURPrepare";
                 EXPECT_GE(CountPassDependencies(*device, producer, consumer), 1u);
-                if (step >= 2 && settings.lighting.specularOcclusion)
+                if (fused && specular)
+                {
+                    EXPECT_GE(CountPassDependencies(*device, "PerPixelSpecularLighting", "DiffuseCacheUpdate"), 1u);
+                    EXPECT_GE(CountPassDependencies(*device, "PerPixelSpecularLighting", consumer), 1u);
+                }
+                if (!fused && step >= 2 && specular)
                 {
                     // Both the indirect count and the emitted paths must reach the final strip.
                     EXPECT_GE(CountPassDependencies(*device, "PerPixelSpecularShade", "PerPixelSpecularLast"), 2u);
@@ -1345,7 +1383,7 @@ bool DispatchDiffuseCacheResolveSteps(RenderDevice& device,
     constexpr uint32_t kValuesOffset = ZEN_GI_CACHE_SLOTS * sizeof(uint32_t);
     constexpr uint32_t kMetaOffset   = kValuesOffset + ZEN_GI_CACHE_SLOTS * sizeof(glm::uvec4);
     constexpr uint32_t cacheBytes    = kMetaOffset + ZEN_GI_CACHE_SLOTS * sizeof(uint32_t);
-    constexpr uint32_t updateBytes   = ZEN_GI_CACHE_SLOTS * 8u * sizeof(uint32_t);
+    constexpr uint32_t updateBytes   = RadianceCache::kUpdateBytes;
     RenderGraph&       graph         = *device.GetCurrentFrameRDG();
     bool               ok            = graph.Begin();
     if (ok)
@@ -1476,11 +1514,13 @@ TEST_P(RayQueryIntegrationTest, DiffuseCacheEpochsAndLightingResetPolicy)
     // Frame 0 initializes cache; Frame 1 keeps it warm without resetting.
     ASSERT_EQ(server.DispatchRenderWorkloads(view), RenderFrameResult::eSubmitted);
     EXPECT_TRUE(HasRecordedPassName(*device, "ResetDiffuseCache"));
+    EXPECT_TRUE(HasRecordedPassName(*device, "LightOcclusionCells"));
     device->WaitForPreviousFrames();
     device->NextFrame();
 
     ASSERT_EQ(server.DispatchRenderWorkloads(view), RenderFrameResult::eSubmitted);
     EXPECT_FALSE(HasRecordedPassName(*device, "ResetDiffuseCache"));
+    EXPECT_FALSE(HasRecordedPassName(*device, "LightOcclusionCells"));
     device->WaitForPreviousFrames();
     device->NextFrame();
 
@@ -1489,6 +1529,11 @@ TEST_P(RayQueryIntegrationTest, DiffuseCacheEpochsAndLightingResetPolicy)
     ASSERT_TRUE(fixture.scene->GetLights().Update(lid, lamp));
     ASSERT_EQ(server.DispatchRenderWorkloads(view), RenderFrameResult::eSubmitted);
     EXPECT_FALSE(HasRecordedPassName(*device, "ResetDiffuseCache"));
+    // Even a motion small enough to keep irradiance history changes
+    // the segments covered by the local light's shadow mask.
+    EXPECT_TRUE(HasRecordedPassName(*device, "LightOcclusionCells"));
+    EXPECT_GT(
+        CountPassDependencies(*device, "LightOcclusionCells", "DiffuseCacheUpdate", RDGDependencyReason::eVersionProducer), 0u);
     device->WaitForPreviousFrames();
     device->NextFrame();
 
@@ -1543,7 +1588,7 @@ TEST_P(RayQueryIntegrationTest, DiffuseCacheEpochsAndLightingResetPolicy)
 
     // Direct DiffuseCacheResolveSP epoch-eviction, confidence drop & static-persistence contract check.
     constexpr uint32_t               cacheBytes  = ZEN_GI_CACHE_SLOTS * (2u * sizeof(uint32_t) + sizeof(glm::uvec4));
-    constexpr uint32_t               updateBytes = ZEN_GI_CACHE_SLOTS * 8u * sizeof(uint32_t);
+    constexpr uint32_t               updateBytes = RadianceCache::kUpdateBytes;
     RHIFlags<RHIBufferUsageFlagBits> storageRW;
     storageRW.SetFlags(RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer,
                        RHIBufferUsageFlagBits::eTransferDstBuffer);
@@ -1570,6 +1615,7 @@ TEST_P(RayQueryIntegrationTest, DiffuseCacheEpochsAndLightingResetPolicy)
         initialSlice.values[i] = seededValue;
         initialSlice.meta[i]   = (1u << 8u) | 0u;
     }
+    initialSlice.values[1].w = glm::packHalf2x16(Vec2(-16.0f, -32.0f));
     void* mapped = stageBuf->Map();
     ASSERT_NE(mapped, nullptr);
     std::memcpy(mapped, &initialSlice, sizeof(initialSlice));
@@ -1602,6 +1648,10 @@ TEST_P(RayQueryIntegrationTest, DiffuseCacheEpochsAndLightingResetPolicy)
     out = ReadStaticBuffer<DiffuseCacheTestSlice>(readBuf);
     EXPECT_EQ(out[0].values[0].x, packedTenRG);
     EXPECT_LT(glm::unpackHalf2x16(out[0].values[0].w).x, 0.0f);
+    const Vec2 mixedAfterMove = glm::unpackHalf2x16(out[0].values[1].w);
+    EXPECT_LT(mixedAfterMove.x, 0.0f);
+    EXPECT_GT(mixedAfterMove.y, 0.0f);
+    EXPECT_EQ(out[0].values[1].x, packedTenRG);
     for (uint32_t i = 1u; i < ZEN_GI_CACHE_RESPONSIVE_FRAMES; ++i)
     {
         ASSERT_TRUE(DispatchDiffuseCacheResolveSteps(*device, cacheBuf, updateBuf, stageBuf, readBuf, 1u, 1u, 1u, 0u));
@@ -1840,6 +1890,11 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheTransactionalLifetimeAndViews)
     for (uint32_t i = 0u; i < 2u; ++i)
     {
         ASSERT_EQ(server.DispatchRenderWorkloads(viewA), RenderFrameResult::eSubmitted);
+        EXPECT_EQ(HasRecordedPassName(*device, "EnvironmentSourceOccluders"), i == 1u);
+        if (i == 1u)
+        {
+            EXPECT_GT(CountPassDependencies(*device, "EnvironmentSourceOccluders", "EnvironmentSourceCenters"), 0u);
+        }
         device->WaitForPreviousFrames();
         device->NextFrame();
     }
@@ -1868,6 +1923,7 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheTransactionalLifetimeAndViews)
     ASSERT_TRUE(server.ApplyGISettings(settings));
     ASSERT_EQ(server.DispatchRenderWorkloads(viewA), RenderFrameResult::eSubmitted);
     EXPECT_FALSE(HasRecordedPassName(*device, "ResetDiffuseCache"));
+    EXPECT_FALSE(HasRecordedPassName(*device, "EnvironmentSourceOccluders"));
     device->WaitForPreviousFrames();
     device->NextFrame();
     RadianceCacheSlotReadback readback{};
@@ -1934,6 +1990,7 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheTransactionalLifetimeAndViews)
     // Grow directly from a submitted small view. The cached indirect groups must be rebuilt.
     ASSERT_EQ(server.DispatchRenderWorkloads(viewA), RenderFrameResult::eSubmitted);
     EXPECT_TRUE(HasRecordedPassName(*device, "EnvironmentSourceSetup"));
+    EXPECT_FALSE(HasRecordedPassName(*device, "EnvironmentSourceOccluders"));
     EXPECT_EQ(RadianceCacheTestAccess::CommittedCache(*hybridA), cacheBufA);
     device->WaitForPreviousFrames();
     device->NextFrame();
@@ -2010,6 +2067,26 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheTransactionalLifetimeAndViews)
     ASSERT_EQ(server.DispatchRenderWorkloads(smallViewA), RenderFrameResult::eSubmitted);
     EXPECT_TRUE(HasRecordedPassName(*device, "ResetDiffuseCache"));
     ASSERT_NE(RadianceCacheTestAccess::CommittedCache(*hybridA), nullptr);
+    device->WaitForPreviousFrames();
+    device->NextFrame();
+
+    // Changing a caster keeps the source directions but invalidates their depths.
+    // A declined build cannot publish the next set of depths.
+    ASSERT_TRUE(fixture.scene->SetInstanceTransform(2, glm::translate(Mat4(1.0f), Vec3(0.1f, 0.0f, 0.0f))));
+    ASSERT_TRUE(fixture.scene->CommitGeometryUpdates());
+    ASSERT_EQ(server.DispatchRenderWorkloads(smallViewA), RenderFrameResult::eSubmitted);
+    EXPECT_FALSE(HasRecordedPassName(*device, "EnvironmentSourceSetup"));
+    EXPECT_FALSE(HasRecordedPassName(*device, "EnvironmentSourceOccluders"));
+    device->WaitForPreviousFrames();
+    device->NextFrame();
+    ASSERT_TRUE(server.PrecacheSceneView(smallViewA));
+    ASSERT_EQ(server.DispatchRenderWorkloads(smallViewA), RenderFrameResult::eSubmitted);
+    EXPECT_TRUE(HasRecordedPassName(*device, "EnvironmentSourceSetup"));
+    EXPECT_FALSE(HasRecordedPassName(*device, "EnvironmentSourceOccluders"));
+    device->WaitForPreviousFrames();
+    device->NextFrame();
+    ASSERT_EQ(server.DispatchRenderWorkloads(smallViewA), RenderFrameResult::eSubmitted);
+    EXPECT_GT(CountPassDependencies(*device, "EnvironmentSourceOccluders", "EnvironmentSourceCenters"), 0u);
     device->WaitForPreviousFrames();
     device->NextFrame();
 
@@ -2387,9 +2464,29 @@ struct HashGridParitySnapshot
     glm::uvec4 values[kHashGridParitySlots]{};
     uint32_t   meta[kHashGridParitySlots]{};
     uint32_t   tags[kHashGridParitySlots]{};
-    uint32_t   counts[kHashGridParitySlots]{};
-    uint32_t   sums[6u * kHashGridParitySlots]{};
+    uint32_t   records[kHashGridParitySlots]{};
+    glm::uvec2 counts[kHashGridParitySlots]{};
+    uint32_t   sums[ZEN_GI_CACHE_SUM_CHANNELS * kHashGridParitySlots]{};
 };
+
+// The readback covers the first buckets and the first block of deposit records.
+// Resolving must make both available for new keys on the very next frame.
+void ExpectClearedHashGridRecords(const HashGridParitySnapshot& snapshot)
+{
+    for (uint32_t s = 0u; s < kHashGridParitySlots; ++s)
+    {
+        if (glm::unpackHalf2x16(snapshot.values[s].w).y >= 0.0f)
+        {
+            EXPECT_EQ(snapshot.tags[s], 0u) << "lingering tag at slot " << s;
+        }
+        EXPECT_EQ(snapshot.records[s], 0u) << "lingering record at slot " << s;
+        EXPECT_EQ(snapshot.counts[s], glm::uvec2(0u)) << "lingering counts in record " << s;
+        for (uint32_t c = 0u; c < ZEN_GI_CACHE_SUM_CHANNELS; ++c)
+        {
+            EXPECT_EQ(snapshot.sums[ZEN_GI_CACHE_SUM_CHANNELS * s + c], 0u) << "lingering sum in record " << s << " ch " << c;
+        }
+    }
+}
 
 uint32_t MakeHashGridBucketKey(uint32_t bucket, uint32_t tag)
 {
@@ -2445,8 +2542,9 @@ bool RunHashGridDepositAndResolveStep(RenderDevice&                             
     {
         constexpr uint32_t kValuesOffset = ZEN_GI_CACHE_SLOTS * sizeof(uint32_t);
         constexpr uint32_t kMetaOffset   = kValuesOffset + ZEN_GI_CACHE_SLOTS * sizeof(glm::uvec4);
-        constexpr uint32_t kCountsOffset = ZEN_GI_CACHE_SLOTS * sizeof(uint32_t);
-        constexpr uint32_t kSumsOffset   = 2u * ZEN_GI_CACHE_SLOTS * sizeof(uint32_t);
+        constexpr uint32_t kRecordsOffset = ZEN_GI_CACHE_SLOTS * sizeof(uint32_t);
+        constexpr uint32_t kCountsOffset  = 2u * kRecordsOffset;
+        constexpr uint32_t kSumsOffset    = kCountsOffset + ZEN_GI_CACHE_DEPOSITS * sizeof(glm::uvec2);
         RenderGraph&       graph         = *device.GetCurrentFrameRDG();
         ok                               = graph.Begin();
         if (ok)
@@ -2495,6 +2593,9 @@ bool RunHashGridDepositAndResolveStep(RenderDevice&                             
                             {kMetaOffset, offsetof(HashGridParitySnapshot, meta), sizeof(HashGridParitySnapshot::meta)})
                 .CopyBuffer(updateBuf, readBuf,
                             {0u, offsetof(HashGridParitySnapshot, tags), sizeof(HashGridParitySnapshot::tags)})
+                .CopyBuffer(
+                    updateBuf, readBuf,
+                    {kRecordsOffset, offsetof(HashGridParitySnapshot, records), sizeof(HashGridParitySnapshot::records)})
                 .CopyBuffer(updateBuf, readBuf,
                             {kCountsOffset, offsetof(HashGridParitySnapshot, counts), sizeof(HashGridParitySnapshot::counts)})
                 .CopyBuffer(updateBuf, readBuf,
@@ -2537,6 +2638,7 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheCasAndAtomicExecutionParity)
     }
 
     constexpr uint32_t               kMaxItems   = 3u * 65536u + 1024u;
+    static_assert(kMaxItems <= ZEN_GI_CACHE_DEPOSITS);
     constexpr uint32_t               cacheBytes  = RadianceCache::kCacheBytes;
     constexpr uint32_t               updateBytes = RadianceCache::kUpdateBytes;
     RHIFlags<RHIBufferUsageFlagBits> storageRW;
@@ -2634,11 +2736,25 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheCasAndAtomicExecutionParity)
     }
     ASSERT_LE(frame0.size(), kMaxItems);
     HeapVector<HashGridDepositWorkItem> frame1Persist;
+    // The two diffuse samples see the previous RGB incident field, including
+    // directional deposits. The bright third sample only affects the next field.
+    const uint32_t mixedKey = MakeHashGridBucketKey(4u, 2u);
+    frame1Persist.push_back({mixedKey, 0u, 0u, 0u, Vec4(0.0f, 0.0f, 0.0f, 0.5f), Vec4(0.125f, 0.125f, 0.125f, 0.25f)});
+    frame1Persist.push_back({mixedKey, 0u, 0u, 0u, Vec4(0.0f, 0.0f, 0.0f, 0.25f), Vec4(0.375f, 0.375f, 0.375f, 1.5f)});
+    frame1Persist.push_back({mixedKey, 1u, 0u, 0u, Vec4(8.5f, 9.0f, 9.5f, 1.0f), Vec4(64.0f)});
     frame1Persist.push_back({MakeHashGridBucketKey(4u, 3u), 0u, 0u, 0u, Vec4(1.0f), Vec4(0.0f)});
     frame1Persist.push_back({MakeHashGridBucketKey(6u, 2u), 1u, 0u, 0u, Vec4(0.5f), Vec4(1.0f)});
     for (uint32_t i = 0u; i < 8u; ++i)
     {
         frame1Persist.push_back({kPersist, 0u, 0u, 0u, Vec4(1.0f, 2.0f, 3.0f, 0.0f), Vec4(4.0f, 5.0f, 6.0f, 0.0f)});
+    }
+    // One black diffuse observation and seven directional ones. Only the
+    // first is a new observation of the mixed outgoing signal.
+    HeapVector<HashGridDepositWorkItem> mixedFollowUp;
+    mixedFollowUp.push_back({mixedKey, 0u, 0u, 0u, Vec4(0.0f), Vec4(0.0f)});
+    for (uint32_t i = 0u; i < 7u; ++i)
+    {
+        mixedFollowUp.push_back({mixedKey, 1u, 0u, 0u, Vec4(8.0f), Vec4(16.0f)});
     }
     HeapVector<HashGridDepositWorkItem> frame2Epoch2;
     for (uint32_t i = 0u; i < 4u; ++i)
@@ -2671,16 +2787,7 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheCasAndAtomicExecutionParity)
             atomicSnap0 = snap0;
         }
 
-        // Every resolved slot must release its staging state.
-        for (uint32_t s = 0u; s < kHashGridParitySlots; ++s)
-        {
-            EXPECT_EQ(snap0.tags[s], 0u) << "lingering tag at slot " << s;
-            EXPECT_EQ(snap0.counts[s], 0u) << "lingering count at slot " << s;
-            for (uint32_t c = 0u; c < 6u; ++c)
-            {
-                EXPECT_EQ(snap0.sums[6u * s + c], 0u) << "lingering sum at slot " << s << " ch " << c;
-            }
-        }
+        ExpectClearedHashGridRecords(snap0);
 
         // Bucket 0: single contended key.
         {
@@ -2817,6 +2924,7 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheCasAndAtomicExecutionParity)
                     float samples, updates;
                     UnpackHashGridSlot(snap0.values[i], ind, out, samples, updates);
                     EXPECT_FLOAT_EQ(samples, -16.0f);
+                    EXPECT_GT(updates, 0.0f);
                     EXPECT_NEAR(ind.x, 0.5f, 2e-3f);
                     EXPECT_NEAR(ind.y, 1.0f, 2e-3f);
                     EXPECT_NEAR(ind.z, 1.5f, 2e-3f);
@@ -2852,6 +2960,8 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheCasAndAtomicExecutionParity)
         HashGridParitySnapshot snap1{};
         ASSERT_TRUE(RunHashGridDepositAndResolveStep(*device, program, cacheBuf, updateBuf, workStageBuf, workGpuBuf, readBuf,
                                                      frame1Persist, false, 1u, 0u, 1u, 32u, snap1));
+        ASSERT_LE(frame1Persist.size(), kHashGridParitySlots);
+        ExpectClearedHashGridRecords(snap1);
         uint32_t hotKeys = 0u;
         for (uint32_t i = 96u; i < kHashGridParitySlots; ++i)
         {
@@ -2876,6 +2986,17 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheCasAndAtomicExecutionParity)
         EXPECT_EQ(hotKeys, 3u);
         for (uint32_t i = 64u; i < 80u; ++i)
         {
+            if (snap0.keys[i] == mixedKey)
+            {
+                Vec3  ind, out;
+                float samples, updates;
+                UnpackHashGridSlot(snap1.values[i], ind, out, samples, updates);
+                EXPECT_LT(samples, 0.0f);
+                EXPECT_LT(updates, 0.0f);
+                EXPECT_EQ(out, Vec3(0.4375f, 0.625f, 0.8125f));
+                EXPECT_GT(ind.x, 2.5f);
+                EXPECT_EQ(snap1.keys[i], mixedKey);
+            }
             if (snap0.keys[i] == MakeHashGridBucketKey(4u, 3u))
             {
                 Vec3 ind, out;
@@ -2887,15 +3008,38 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheCasAndAtomicExecutionParity)
                 EXPECT_LT(ind.x, 1.0f);
             }
         }
+        HashGridParitySnapshot followUp{};
+        ASSERT_TRUE(RunHashGridDepositAndResolveStep(*device, program, cacheBuf, updateBuf, workStageBuf, workGpuBuf, readBuf,
+                                                     mixedFollowUp, false, 1u, 0u, 1u, 33u, followUp));
         HashGridParitySnapshot snap2{};
         ASSERT_TRUE(RunHashGridDepositAndResolveStep(*device, program, cacheBuf, updateBuf, workStageBuf, workGpuBuf, readBuf,
                                                      frame2Epoch2, false, 1u, 1u, 2u, 0u, snap2));
+        for (uint32_t i = 64u; i < 80u; ++i)
+        {
+            if (snap1.keys[i] == mixedKey)
+            {
+                ASSERT_EQ(followUp.keys[i], mixedKey);
+                Vec3  ind, out;
+                float samples, updates;
+                UnpackHashGridSlot(followUp.values[i], ind, out, samples, updates);
+                EXPECT_LT(updates, 0.0f);
+                EXPECT_GT(ind.x, 6.0f);
+                // Two prior observations decay by 1/65 at update two.
+                // With one new observation their combined share is 2/67.
+                EXPECT_NEAR(out.y, 0.625f * (2.0f / 67.0f), 2e-5f);
+                EXPECT_EQ(snap2.tags[i], 0u);
+                const Vec2 afterEpoch = glm::unpackHalf2x16(snap2.values[i].w);
+                EXPECT_FLOAT_EQ(afterEpoch.x, 0.0f);
+                EXPECT_GT(afterEpoch.y, 0.0f);
+                EXPECT_EQ(snap2.values[i].z, 0u);
+            }
+        }
         uint32_t foundPersist = 0u;
         uint32_t foundIdle    = 0u;
         for (uint32_t i = 80u; i < 96u; ++i)
         {
             EXPECT_EQ(snap2.tags[i], 0u);
-            EXPECT_EQ(snap2.counts[i], 0u);
+            EXPECT_EQ(snap2.records[i], 0u);
             if (snap2.keys[i] == kPersist)
             {
                 ++foundPersist;
@@ -2916,7 +3060,7 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheCasAndAtomicExecutionParity)
             {
                 ++foundIdle;
                 EXPECT_EQ(snap2.meta[i] >> 8u, 1u);
-                EXPECT_EQ(snap2.meta[i] & 0xffu, 2u);
+                EXPECT_EQ(snap2.meta[i] & 0xffu, 3u);
                 Vec3  ind, out;
                 float samples, updates;
                 UnpackHashGridSlot(snap2.values[i], ind, out, samples, updates);
@@ -2932,11 +3076,11 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheCasAndAtomicExecutionParity)
         EXPECT_EQ(foundPersist, 1u);
         EXPECT_EQ(foundIdle, 1u);
 
-        // 4 more idle steps take kIdle from idleAge 2 -> 6 (evicted).
+        // Three more idle steps take kIdle from age three to eviction at six.
         HashGridParitySnapshot              snap3{};
         HeapVector<HashGridDepositWorkItem> emptyWork;
         ASSERT_TRUE(RunHashGridDepositAndResolveStep(*device, program, cacheBuf, updateBuf, workStageBuf, workGpuBuf, readBuf,
-                                                     emptyWork, false, 4u, 0u, 2u, 1u, snap3));
+                                                     emptyWork, false, 3u, 0u, 2u, 1u, snap3));
         for (uint32_t i = 80u; i < 96u; ++i)
         {
             EXPECT_NE(snap3.keys[i], kIdle);
@@ -2945,12 +3089,12 @@ TEST_P(RayQueryIntegrationTest, RadianceCacheCasAndAtomicExecutionParity)
         // Deposit a brand-new key into the evicted bucket and verify clean staging reuse.
         HashGridParitySnapshot snap4{};
         ASSERT_TRUE(RunHashGridDepositAndResolveStep(*device, program, cacheBuf, updateBuf, workStageBuf, workGpuBuf, readBuf,
-                                                     frame4Reuse, false, 1u, 0u, 2u, 5u, snap4));
+                                                     frame4Reuse, false, 1u, 0u, 2u, 4u, snap4));
         uint32_t foundReuse = 0u;
         for (uint32_t i = 80u; i < 96u; ++i)
         {
             EXPECT_EQ(snap4.tags[i], 0u);
-            EXPECT_EQ(snap4.counts[i], 0u);
+            EXPECT_EQ(snap4.records[i], 0u);
             if (snap4.keys[i] == kReuse)
             {
                 ++foundReuse;

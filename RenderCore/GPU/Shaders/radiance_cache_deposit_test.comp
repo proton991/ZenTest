@@ -37,6 +37,8 @@ void main()
     if (idx < itemCount)
     {
         DepositWorkItem item = items[idx];
-        HashGridDepositSample(item.key, item.indirect.xyz, item.outgoing.xyz, item.pad0 != 0u);
+        // Pack a neutral response and direct irradiance in the two unused W components.
+        HashGridDepositSample(idx, item.key, item.indirect.xyz, item.outgoing.xyz, item.pad0 != 0u,
+                              vec3(item.indirect.w), vec3(item.outgoing.w));
     }
 }

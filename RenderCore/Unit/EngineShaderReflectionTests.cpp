@@ -530,7 +530,8 @@ TEST(ShaderReflectionTests, RadianceCacheShaderABIAndVariantLayouts)
         EXPECT_EQ(pixelData->binding, 80u);
         EXPECT_EQ(pixelData->blockSize, 48u);
         EXPECT_EQ(guides->blockSize, 20u * ZEN_GI_DIRECTION_GUIDES + 16u + 20u * ZEN_GI_LAMP_SLOTS
-                                         + 32u * ZEN_GI_EMISSIVE_GUIDES + 16u + 64u * (ZEN_GI_VIRTUAL_GUIDES + 1u));
+                                         + 32u * ZEN_GI_EMISSIVE_GUIDES + 16u + 64u * (ZEN_GI_VIRTUAL_GUIDES + 1u)
+                                         + 64u * (ZEN_GI_DIRECTION_GUIDES / 4u));
     }
 
     // 3. HashGrid resolve: writable DiffuseCache @ 148, writable DiffuseUpdates @ 149, 12-byte push constants.

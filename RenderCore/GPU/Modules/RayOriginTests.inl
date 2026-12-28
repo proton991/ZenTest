@@ -157,7 +157,7 @@ TEST_P(RayQueryIntegrationTest, NearOriginSurfaceOffsetsRejectSelfHits)
             RHIFlags<RHIBufferUsageFlagBits> usage;
             usage.SetFlags(RHIBufferUsageFlagBits::eStorageBuffer, RHIBufferUsageFlagBits::eTransferSrcBuffer);
             constexpr uint32_t samples = 4u * 16u * 256u;
-            constexpr uint32_t bytes   = (27u + samples) * sizeof(Vec4);
+            constexpr uint32_t bytes   = (32u + 2u * samples) * sizeof(Vec4);
             RHIBuffer*         output  = Buffer(bytes, usage, nullptr, RHIBufferAllocateType::eGPU);
             RHIBuffer* readback = Buffer(bytes, RHIFlags<RHIBufferUsageFlagBits>(RHIBufferUsageFlagBits::eTransferDstBuffer),
                                          nullptr, RHIBufferAllocateType::eCPURead);
@@ -171,7 +171,7 @@ TEST_P(RayQueryIntegrationTest, NearOriginSurfaceOffsetsRejectSelfHits)
             queries.BindInputs(pass, scene);
             graph.AddComputePass(std::move(pass)).RecordPassCommands([offset](RDGPassCmdEncoder& encoder) {
                 encoder.SetPushConstants(offset);
-                encoder.Dispatch(samples / 16u, 1, 1);
+                encoder.Dispatch(2u * samples / 16u, 1, 1);
             });
             graph.AddTransferPass("ReadOriginCheck").CopyBuffer(output, readback, {0, 0, bytes});
             ASSERT_TRUE(graph.End()) << graph.GetResult().message;
@@ -229,7 +229,24 @@ TEST_P(RayQueryIntegrationTest, NearOriginSurfaceOffsetsRejectSelfHits)
                 EXPECT_FLOAT_EQ(reused.z, fresh[i].z);
                 EXPECT_NEAR(reused.w, 1.0 / (1.0 + counts[i] * .4096), 1e-5);
             }
-            CheckReconnectedPatchPairs(results + 27);
+            // Translated thin blocker from both sides. The first pair checks
+            // local and directional rays. The second straddles a single edge.
+            for (uint32_t i = 0; i < 4u; ++i)
+            {
+                SCOPED_TRACE(i);
+                const Vec4& blocker = results[27u + i];
+                EXPECT_EQ(blocker.x, 0.0f);
+                EXPECT_EQ(blocker.y, 1.0f);
+                EXPECT_EQ(blocker.z, 0.0f);
+                EXPECT_EQ(blocker.w, 1.0f);
+            }
+            const Vec4& cell = results[31];
+            EXPECT_EQ(cell.x, 1.0f); // Entirely behind an opaque blocker
+            EXPECT_EQ(cell.y, 0.0f); // Visible at a corner
+            EXPECT_EQ(cell.z, 0.0f); // Crosses the blocker plane
+            EXPECT_EQ(cell.w, 0.0f); // Contains the light
+            CheckReconnectedPatchPairs(results + 32);           // Spatial
+            CheckReconnectedPatchPairs(results + 32 + samples); // Temporal
             readback->Unmap();
         }
         if (device->GetGPUInfo().rayTracing.IsUsable())
