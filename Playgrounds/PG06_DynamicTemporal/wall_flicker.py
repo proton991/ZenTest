@@ -1,4 +1,4 @@
-"""Matched-camera temporal regressions on the material wall, NewSponza and Bistro Interior."""
+"""Matched-camera temporal regressions on the material wall, NewSponza and Bistro."""
 
 import math
 import os
@@ -152,6 +152,74 @@ def _native_pixels(prefix, frame):
             or meta['backend'] != 'hardware'):
         raise ValueError(f'Unexpected native capture at frame {frame}')
     return rgb, meta
+
+
+def run_bistro_strafe(directory, cache, exe):
+    """Compare moving and settled reflections at identical views of the exterior windows."""
+    directory.mkdir(exist_ok=True)
+    source = _external_scene('BistroExterior', 'ZENTEST_BISTRO_EXTERIOR_GLTF')
+    prepared = os.environ.get('ZENTEST_BISTRO_EXTERIOR_PACKAGE')
+    package = Path(prepared).resolve() if prepared else cook_gltf(
+        source, cache / 'bistro_exterior.zenasset', profile='desktop')
+    if not package.is_file():
+        raise FileNotFoundError(package)
+    # Normalization and directional light from the original desktop import.
+    center = [24.421856, 17.985239423341127, 4.272239303453155]
+    scale = .005422450199724208
+    sun = make_light_entry(1, light_type=0, position=[0., 0., 0.], direction=[0., -.8763663174, -.4816451783],
+                           color=[.734, .5827655, .376542], intensity=4.5, inner_deg=0., outer_deg=45.)
+    sun['origin'] = 0
+    eye = np.array([-.16087355, -.082496464, -.08427512])
+    target = np.array([-.047901094, -.09220026, -.009979005])
+    setup = make_base_setup(gltf_path=source, package_path=package, norm_center=center, norm_scale=scale,
+                            env_path=KLOOFENDAL_HDR, eye=eye.tolist(), target=target.tolist(), lights=[sun],
+                            width=1920, height=1080, fov_degrees=70.)
+    setup['processingProfile'] = 'desktop'
+    setup['rendering']['gi']['optimal'] = True
+    span = float(np.linalg.norm(target - eye))
+    setup['camera'].update(sceneScale=span, nearPlane=.05 * scale, farPlane=1000 * scale)
+    setup_path = write_json(directory / 'exterior.zenrender', setup)
+
+    # Ten 60 Hz steps of Shift+A/D, holding each endpoint for 32 frames.
+    right = np.cross(target - eye, [0., 1., 0.])
+    offset = right / np.linalg.norm(right) * (.75 * span * 10 / 60)
+    stops = [(1, 0), (96, 0), (106, -1), (138, -1), (148, 0), (158, 1), (190, 1), (200, 0), (232, 0)]
+    path = write_json(directory / 'camera.json', {'keys': [
+        dict(frame=f, eye=(eye + d * offset).tolist(), target=(target + d * offset).tolist()) for f, d in stops
+    ]})
+    prefix = directory / 'color'
+    frames = [f for f, _ in stops[1:]]
+    command = run_zenapp([f'--setup={setup_path}', f'--camera-path={path}', f'--frames={frames[-1]}',
+                          '--warmup-frames=0', '--fixed-step', '--windowed', '--width=1920', '--height=1080',
+                          '--vsync=0', '--no-ui', '--async-compute=0', '--backend=hardware', '--gi-preset=optimal',
+                          '--taa=0', f'--capture={prefix}', '--capture-frames=' + ','.join(map(str, frames))],
+                         directory / 'zenapp.log', exe=exe)
+    poses, windows = {}, {}
+    for f in frames:
+        rgb, meta = _native_pixels(prefix, f)
+        if ((meta['giWidth'], meta['giHeight']) != (1920, 1080) or not meta['reblur']
+                or not meta['specularGI'] or meta['perPixelSamples'] != 1
+                or meta['temporalAAResolved'] or meta['historyResetReason'] != 'none'):
+            raise ValueError(f'Expected continuous 1080p one-sample REBLUR reflections without TAA at frame {f}.')
+        poses[f] = tuple(meta['projectionViewBits'])
+        # Both panes and their frames. Signed 8x8 means isolate coherent trails from grain.
+        y = rgb[344:560, 488:1136].astype(np.float32) @ LUMA_WEIGHTS
+        windows[f] = y.reshape(y.shape[0] // 8, 8, -1, 8).mean(axis=(1, 3))
+    if len({poses[96], poses[106], poses[158]}) != 3 or poses[96] != poses[232]:
+        raise ValueError('Bistro strafe did not visit both sides and return to center.')
+    shifts = {}
+    for moving, held in [(106, 138), (148, 96), (158, 190), (200, 232)]:
+        if poses[moving] != poses[held]:
+            raise ValueError(f'Bistro strafe pose mismatch at frames {moving} and {held}.')
+        shifts[str(moving)] = float(np.abs(windows[moving] - windows[held]).max())
+    peak = max(shifts.values())
+    failed = ['window_trail'] if peak > 8. else []
+    check = dict(name='bistro_exterior_strafe', view='bistro_exterior_strafe', env='kloofendal_sun',
+                 oracle='temporal', passed=not failed, failed_checks=failed, patch_shift_8bit=shifts,
+                 summary=f'Four matched window views, peak 8x8 shift {peak:.2f}/255 (limit 8)')
+    provenance = build_provenance(exe, setup_path, [command], meta)
+    provenance['cameraPathSHA256'] = file_sha256(path)
+    return check, provenance
 
 
 def run_bistro_turn(directory, cache, exe):

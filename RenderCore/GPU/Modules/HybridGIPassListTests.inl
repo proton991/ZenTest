@@ -1087,8 +1087,7 @@ TEST_P(RayQueryIntegrationTest, HybridGIBinaryReflectionStripParity)
     ASSERT_TRUE(fixture.Init(1, false, 2, true));
     ASSERT_TRUE(fixture.scene->SetSceneBounds(sg::AABB(Vec3(-12.0f, -12.0f, -12.0f), Vec3(12.0f, 12.0f, 12.0f))));
 
-    // Material 0 (instances 0 & 1): glossy metal placed behind the camera and as an off-screen floor so primary
-    // mirror rays hit instance 0 and defer secondary continuation bounces into PerPixelSpecularLast.
+    // Primary mirror rays hit the glossy metal behind the camera, then reflect toward the off-screen floor.
     sg::MaterialData glossyMat     = fixture.scene->GetMaterialsData()[0];
     glossyMat.baseColorFactor      = Vec4(0.95f, 0.72f, 0.30f, 1.0f);
     glossyMat.metallicFactor       = 1.0f;
@@ -1191,18 +1190,22 @@ TEST_P(RayQueryIntegrationTest, HybridGIBinaryReflectionStripParity)
     ASSERT_NE(captureOut, nullptr);
     ASSERT_NE(captureRead, nullptr);
 
+    // Fresh views share one exact inline reference. The queue carries continuations with the cache off
+    // and unresolved first surfaces with a cold cache.
     HeapVector<Vec3> inlineSpecular;
-    HeapVector<Vec3> queuedSpecular;
-    for (uint32_t passIndex = 0u; passIndex < 2u; ++passIndex)
+    inlineSpecular.resize(size_t(side) * side);
+    for (uint32_t passIndex = 0u; passIndex < 3u; ++passIndex)
     {
-        const bool             queued   = passIndex == 1u;
-        GIRuntimeSettings      settings = restore.previous;
-        settings.optimal                = false;
+        SCOPED_TRACE(passIndex);
+        const bool        queued   = passIndex != 0u;
+        const bool        cache    = passIndex == 2u;
+        GIRuntimeSettings settings = restore.previous;
+        settings.optimal           = false;
         SetGITracing(settings.lighting, GITracing::RayTracingPipeline);
         SetGIShadows(settings.lighting, GIShadows::RayTraced);
         SetGIDenoiser(settings.lighting, queued ? GIDenoiser::Reblur : GIDenoiser::Off);
         settings.lighting.perPixelSamples       = 1.0f;
-        settings.lighting.diffuseCache          = false;
+        settings.lighting.diffuseCache          = cache;
         settings.lighting.restirGI              = false;
         settings.lighting.restirHistory         = false;
         settings.lighting.restirSpatial         = false;
@@ -1225,6 +1228,12 @@ TEST_P(RayQueryIntegrationTest, HybridGIBinaryReflectionStripParity)
         const std::string passes = CaptureLiveScenePasses(*device, server, view, submitted, queues);
         ASSERT_TRUE(submitted);
         ASSERT_TRUE(hybrid->WasCaptureRecorded());
+        const RadianceCacheStats stats = hybrid->GetRadianceCacheStats();
+        ASSERT_EQ(stats.active, cache);
+        if (cache)
+        {
+            ASSERT_NE(stats.lastResetReason, RadianceCacheResetReason::eNone);
+        }
         if (queued)
         {
             EXPECT_NE(passes.find("ReflectionWorkSetup"), std::string::npos);
@@ -1239,34 +1248,38 @@ TEST_P(RayQueryIntegrationTest, HybridGIBinaryReflectionStripParity)
 
         const HeapVector<Vec4> captured = ReadStaticBuffer<Vec4>(captureRead);
         ASSERT_EQ(captured.size(), size_t(side) * side * ZEN_HYBRID_CAPTURE_COMPONENTS);
-        HeapVector<Vec3>& dst = queued ? queuedSpecular : inlineSpecular;
-        dst.resize(size_t(side) * side);
-        for (size_t i = 0u; i < size_t(side) * side; ++i)
+        float maxAbsDiff = 0.0f;
+        for (size_t i = 0u; i < inlineSpecular.size(); ++i)
         {
-            dst[i] = Vec3(captured[i * ZEN_HYBRID_CAPTURE_COMPONENTS + 4u]);
+            const Vec3 value(captured[i * ZEN_HYBRID_CAPTURE_COMPONENTS + 4u]);
+            EXPECT_TRUE(std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z));
+            if (queued)
+            {
+                const Vec3 diff = glm::abs(value - inlineSpecular[i]);
+                maxAbsDiff      = std::max(maxAbsDiff, glm::max(diff.x, glm::max(diff.y, diff.z)));
+            }
+            else
+            {
+                inlineSpecular[i] = value;
+            }
+        }
+        if (queued)
+        {
+            EXPECT_LE(maxAbsDiff, 1e-4f);
         }
         lighting.SetHybridCapture(nullptr, nullptr);
         device->NextFrame();
     }
 
-    ASSERT_EQ(inlineSpecular.size(), queuedSpecular.size());
     uint32_t emptyStripNonZero   = 0u;
     uint32_t strip1NonZero       = 0u;
     uint32_t strip2NonZero       = 0u;
     uint32_t partialStripNonZero = 0u;
-    float    maxAbsDiff          = 0.0f;
     for (uint32_t y = 0u; y < side; ++y)
     {
         for (uint32_t x = 0u; x < side; ++x)
         {
-            const size_t idx = size_t(y) * side + x;
-            const Vec3   a   = inlineSpecular[idx];
-            const Vec3   b   = queuedSpecular[idx];
-            EXPECT_TRUE(std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(a.z));
-            EXPECT_TRUE(std::isfinite(b.x) && std::isfinite(b.y) && std::isfinite(b.z));
-            const float diff = glm::max(std::abs(a.x - b.x), glm::max(std::abs(a.y - b.y), std::abs(a.z - b.z)));
-            maxAbsDiff       = std::max(maxAbsDiff, diff);
-            const bool nz    = glm::length(a) > 1e-4f;
+            const bool nz = glm::length(inlineSpecular[size_t(y) * side + x]) > 1e-4f;
             if (y < 32u && nz)
             {
                 ++emptyStripNonZero;
@@ -1289,7 +1302,6 @@ TEST_P(RayQueryIntegrationTest, HybridGIBinaryReflectionStripParity)
     EXPECT_GT(strip1NonZero, 0u);
     EXPECT_GT(strip2NonZero, 0u);
     EXPECT_GT(partialStripNonZero, 0u);
-    EXPECT_LE(maxAbsDiff, 1e-4f);
 #endif
 }
 

@@ -13,6 +13,7 @@ Runs fixed-step ZenApp replays:
      by a subpixel pan across window bars and masked foliage and a camera cut.
   6. `remote_light_edge`: an out-of-range point light moves beside stationary emissive bars.
   7. `bistro_interior_turn`: full-view flashes on return from a rapid 110° sweep.
+  8. `bistro_exterior_strafe`: reflection trails on window panes during rapid lateral motion.
 """
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ from metrics import (
 from playground_base import _load_or_rasterize_node_ids, evaluate_capture_against_oracle
 from Playgrounds.Generators.gltf_util import GltfBuilder, box_mesh, make_light_entry, quad_mesh, to_normalized
 from reference import get_or_build_reference, load_gltf_primitives
-from Playgrounds.PG06_DynamicTemporal.wall_flicker import POSES, run_bistro_turn, run_wall_flicker
+from Playgrounds.PG06_DynamicTemporal.wall_flicker import POSES, run_bistro_strafe, run_bistro_turn, run_wall_flicker
 from Playgrounds.PG06_DynamicTemporal.reflection_motion import generate_motion, run_motion, run_remote_light
 from Playgrounds.PG06_DynamicTemporal.radiance_cache_1080p import ALL_SUITES, run_all_radiance_cache_1080p
 
@@ -519,9 +520,10 @@ def run_verify(
         check, provs[view] = run_remote_light(pg_out / view, m['reflection_motion'], exe, scale=5 if native else 1)
         checks.append(check)
 
-    if not view_filter or view_filter in 'bistro_interior_turn' or 'bistro_interior_turn' in view_filter:
-        check, provs['bistro_interior_turn'] = run_bistro_turn(pg_out / 'bistro_interior_turn', scene_dir(scene_cache), exe)
-        checks.append(check)
+    for view, run_bistro in [('bistro_interior_turn', run_bistro_turn), ('bistro_exterior_strafe', run_bistro_strafe)]:
+        if not view_filter or view_filter in view or view in view_filter:
+            check, provs[view] = run_bistro(pg_out / view, scene_dir(scene_cache), exe)
+            checks.append(check)
 
     for view in POSES:
         if not view_filter or view_filter in view or view in view_filter:
