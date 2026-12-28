@@ -59,6 +59,89 @@ void ExpectSceneTriangleRange(const RenderScene& scene, uint32_t instance, uint3
     EXPECT_EQ(range.committedMask, mask);
 }
 
+void ReadSceneMaterials(RenderDevice*                device,
+                        RHIBuffer*                   materialBuffer,
+                        RHIBuffer*                   readback,
+                        VectorView<sg::MaterialData> records)
+{
+    ASSERT_LE(records.size(), materialBuffer->GetRequiredSize() / sizeof(sg::MaterialData));
+    ASSERT_GE(readback->GetRequiredSize(), materialBuffer->GetRequiredSize());
+    RenderGraph capture(device->GetRDGContext(), "ReadMappedMaterials");
+    ASSERT_TRUE(capture.Begin());
+    CaptureSceneBuffer(capture, materialBuffer, readback);
+    ASSERT_TRUE(capture.End()) << capture.GetResult().message;
+    ASSERT_TRUE(device->ExecuteRenderGraph(capture)) << capture.GetResult().message;
+    device->WaitForPreviousFrames();
+    const HeapVector<uint8_t> bytes = ReadStaticBuffer<uint8_t>(readback);
+    std::memcpy(records.data(), bytes.data(), records.size() * sizeof(sg::MaterialData));
+}
+
+TEST_P(RasterComputeGPUTest, MaterialUploadsFoldOnlyUniformMetallicRoughness)
+{
+    sg::Scene              source;
+    UniquePtr<sg::Sampler> border = MakeUnique<sg::Sampler>("border");
+    border->wrapT                 = asset::SamplerAddressMode::ClampToBorder;
+    source.AddComponent(std::move(border));
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        // Vary the unused red and alpha channels. In the other two views a
+        // single change to either the last mip or the last texel prevents folding.
+        UniquePtr<sg::Texture> texture = MakeUnique<sg::Texture>("metallic roughness");
+        texture->index                 = i;
+        texture->width                 = 2;
+        texture->height                = 1;
+        texture->format                = asset::Format::R8G8B8A8_UNORM;
+        const uint8_t base[]           = {0, 204, 85, 255, 37, 204, uint8_t(i == 2 ? 86 : 85), 7};
+        const uint8_t mip[]            = {11, uint8_t(i == 1 ? 203 : 204), 85, 9};
+        texture->bytesData.assign(std::begin(base), std::end(base));
+        texture->mipBytes.emplace_back(base, std::size(base));
+        texture->mipBytes.emplace_back(mip, std::size(mip));
+        source.AddComponent(std::move(texture));
+        UniquePtr<sg::Material> material = MakeUnique<sg::Material>("textured");
+        material->index                  = i;
+        material->data.mrTexIndex        = static_cast<int32_t>(i);
+        material->data.metallicFactor    = 0.75f;
+        material->data.roughnessFactor   = 0.5f;
+        source.AddComponent(std::move(material));
+    }
+    SceneData data{};
+    data.pScene = &source;
+    RenderScene scene(device, data);
+    scene.LoadSceneMaterials();
+    scene.LoadSceneTextures();
+    scene.PrepareBuffers();
+    ASSERT_EQ(scene.GetMaterialsData().size(), 3u);
+    ASSERT_NE(scene.GetMaterialsDataSSBO(), nullptr);
+    RHIBuffer* readback =
+        Buffer(static_cast<uint32_t>(scene.GetMaterialsDataSSBO()->GetRequiredSize()), RHIBufferAllocateType::eCPURead);
+    ASSERT_NE(readback, nullptr);
+    sg::MaterialData gpu[3];
+    ASSERT_NO_FATAL_FAILURE(ReadSceneMaterials(device, scene.GetMaterialsDataSSBO(), readback, {gpu, std::size(gpu)}));
+    EXPECT_EQ(gpu[0].mrTexIndex, ZEN_MATERIAL_CONSTANT_MR);
+    EXPECT_FLOAT_EQ(gpu[0].metallicFactor, 0.25f);
+    EXPECT_FLOAT_EQ(gpu[0].roughnessFactor, 0.4f);
+    EXPECT_EQ(gpu[1].mrTexIndex, 1);
+    EXPECT_EQ(gpu[2].mrTexIndex, 2);
+
+    sg::MaterialData edited = scene.GetMaterialsData()[0];
+    EXPECT_EQ(edited.mrTexIndex, 0);
+    EXPECT_FLOAT_EQ(edited.metallicFactor, 0.75f);
+    edited.roughnessFactor = 0.25f;
+    ASSERT_TRUE(scene.UpdateMaterial(0, edited));
+    ASSERT_TRUE(scene.CommitGeometryUpdates());
+    ASSERT_NO_FATAL_FAILURE(ReadSceneMaterials(device, scene.GetMaterialsDataSSBO(), readback, {gpu, std::size(gpu)}));
+    EXPECT_FLOAT_EQ(gpu[0].roughnessFactor, 0.2f);
+    EXPECT_FLOAT_EQ(gpu[0].metallicFactor, 0.25f);
+
+    edited.textureTransforms[1].row0.w = 1.0f;
+    ASSERT_TRUE(scene.UpdateMaterial(0, edited));
+    ASSERT_TRUE(scene.CommitGeometryUpdates());
+    ASSERT_NO_FATAL_FAILURE(ReadSceneMaterials(device, scene.GetMaterialsDataSSBO(), readback, {gpu, std::size(gpu)}));
+    EXPECT_EQ(gpu[0].mrTexIndex, 0);
+    EXPECT_FLOAT_EQ(gpu[0].roughnessFactor, edited.roughnessFactor);
+    scene.Destroy();
+}
+
 TEST_P(RasterComputeGPUTest, MaterialUploadsSkipOnlyMatchingDefaultMaps)
 {
     sg::Scene source;
@@ -117,6 +200,7 @@ TEST_P(RasterComputeGPUTest, MaterialUploadsSkipOnlyMatchingDefaultMaps)
     ASSERT_NE(scene.GetMaterialsDataSSBO(), nullptr);
     EXPECT_FALSE(static_cast<bool>(scene.GetSceneTextureSlots()));
 
+    edited.surfaceProperties.y             = static_cast<float>(sg::AlphaMode::Mask);
     edited.bcTexIndex                      = authored.occlusionTexIndex;
     edited.normalTexIndex                  = static_cast<int>(defaults.pNormal->index);
     edited.featureTextures[0].properties.x = static_cast<float>(defaults.pEmissive->index);
@@ -193,13 +277,21 @@ TEST_P(RasterComputeGPUTest, MaterialUploadsSkipOnlyMatchingDefaultMaps)
     EXPECT_EQ(uploaded.featureTextures[0].properties.x, edited.featureTextures[0].properties.x);
     EXPECT_EQ(uploaded.featureTextures[1].properties.x, -1.0f);
 
+    RHISampler* sampler = device->CreateSampler(RHISamplerCreateInfo::CreateLinearRepeat());
+    ASSERT_NE(sampler, nullptr);
     for (uint32_t step = 0; step < 2; ++step)
     {
         if (step > 0)
         {
+            edited.surfaceProperties.w             = 1.0f;
+            edited.featureTextures[2].properties.x = static_cast<float>(defaults.pEmissive->index);
             edited.baseColorFactor.r               = 0.5f;
             edited.featureTextures[0].properties.x = static_cast<float>(defaults.pMetallicRoughness->index);
             EXPECT_TRUE(scene.UpdateMaterial(0, edited));
+            // A pending edit cannot narrow access based on the new material alone.
+            RDGComputePassDesc pending;
+            BindCoverageTextures(pending, sampler, scene);
+            EXPECT_EQ(pending.textureViewStorage.size(), originalViews.size());
             EXPECT_TRUE(scene.CommitGeometryUpdates());
             EXPECT_EQ(scene.GetSceneTextureSlots().Get(), publishedSlots.Get());
             EXPECT_EQ(uploaded.bcTexIndex, edited.bcTexIndex);
@@ -210,15 +302,22 @@ TEST_P(RasterComputeGPUTest, MaterialUploadsSkipOnlyMatchingDefaultMaps)
         ASSERT_GE(materialBuffer->GetRequiredSize(), sizeof(sg::MaterialData));
         RHIBuffer* readback = Buffer(static_cast<uint32_t>(materialBuffer->GetRequiredSize()), RHIBufferAllocateType::eCPURead);
         ASSERT_NE(readback, nullptr);
-        RenderGraph capture(device->GetRDGContext(), "ReadMappedMaterials");
-        ASSERT_TRUE(capture.Begin());
-        CaptureSceneBuffer(capture, materialBuffer, readback);
-        ASSERT_TRUE(capture.End()) << capture.GetResult().message;
-        ASSERT_TRUE(device->ExecuteRenderGraph(capture)) << capture.GetResult().message;
-        device->WaitForPreviousFrames();
-        const HeapVector<uint8_t> bytes = ReadStaticBuffer<uint8_t>(readback);
-        sg::MaterialData          gpu;
-        std::memcpy(&gpu, bytes.data(), sizeof(gpu));
+        sg::MaterialData gpu;
+        ASSERT_NO_FATAL_FAILURE(ReadSceneMaterials(device, materialBuffer, readback, {&gpu, 1}));
+
+        // The only alpha dependency must name the slot read by the committed GPU material,
+        // including when an edit changes the source from base color to specular-glossiness diffuse.
+        RDGComputePassDesc coverage;
+        BindCoverageTextures(coverage, sampler, scene);
+        const uint32_t logical = step == 0 ? static_cast<uint32_t>(edited.bcTexIndex) : defaults.pEmissive->index;
+        const uint32_t physical =
+            step == 0 ? static_cast<uint32_t>(gpu.bcTexIndex) : static_cast<uint32_t>(gpu.featureTextures[2].properties.x);
+        ASSERT_LT(logical, originalViews.size());
+        ASSERT_EQ(coverage.textureViewStorage.size(), 1u);
+        ASSERT_EQ(coverage.separateTexBindings.size(), 1u);
+        ASSERT_EQ(coverage.separateTexBindings[0].arrayIndices.size(), 1u);
+        EXPECT_EQ(coverage.textureViewStorage[0], originalViews[logical]);
+        EXPECT_EQ(coverage.separateTexBindings[0].arrayIndices[0], physical);
 
         EXPECT_EQ(gpu.bcTexIndex, static_cast<int>(permutedSlotValues[edited.bcTexIndex]));
         EXPECT_EQ(gpu.normalTexIndex, static_cast<int>(permutedSlotValues[edited.normalTexIndex]));
