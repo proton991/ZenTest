@@ -395,6 +395,59 @@ TEST(SceneLightingTests, StructuralChangesResetGIWhileLightAnimationRetainsHisto
     EXPECT_EQ(snapshot.lights[1].colorIntensity, zen::Vec4(0));
 }
 
+uint32_t LightCandidates(const zen::rc::SceneUniformData& snapshot, const zen::Vec3& position)
+{
+    const zen::rc::LightRangeGrid& grid   = snapshot.lightRanges;
+    const uint32_t                 count  = static_cast<uint32_t>(snapshot.lightInfo.x);
+    uint32_t                       result = count == 32u ? ~0u : (1u << count) - 1u;
+    if (grid.minimum.w != 0.0f)
+    {
+        const zen::Vec3  cell = (position - zen::Vec3(grid.minimum)) * zen::Vec3(grid.scale);
+        const glm::uvec3 bin(glm::clamp(cell, 0.0f, static_cast<float>(grid.BinCount - 1u)));
+        result = grid.bins[bin.x].x & grid.bins[bin.y].y & grid.bins[bin.z].z;
+    }
+    return result;
+}
+
+TEST(SceneLightingTests, LightRangesCoverMovingLightsAndFollowCompactedSlots)
+{
+    zen::rc::SceneLights lights;
+    zen::rc::SceneLight  light;
+    light.type = zen::rc::SceneLightType::eDirectional;
+    ASSERT_NE(lights.Add(light), 0u);
+    light.type  = zen::rc::SceneLightType::ePoint;
+    light.range = 0.0f;
+    ASSERT_NE(lights.Add(light), 0u);
+    light.range                    = 1.0f;
+    const zen::rc::LightId removed = lights.Add(light);
+    for (uint32_t i = 3; i < zen::rc::MaxSceneLights - 1u; ++i)
+    {
+        light.position = zen::Vec3(-static_cast<float>(i));
+        ASSERT_NE(lights.Add(light), 0u);
+    }
+    light.type                       = zen::rc::SceneLightType::eSpot;
+    light.position                   = zen::Vec3(8.0f);
+    const zen::rc::LightId    moving = lights.Add(light);
+    zen::rc::SceneUniformData snapshot;
+    lights.WriteUniforms(snapshot);
+    const zen::Vec3 edge = light.position + light.direction * 0.999999f;
+    EXPECT_EQ(LightCandidates(snapshot, edge) & 0x80000003u, 0x80000003u);
+    EXPECT_EQ(LightCandidates(snapshot, zen::Vec3(-1000.0f)) & 0x80000003u, 3u);
+
+    ASSERT_TRUE(lights.Remove(removed));
+    light.position = zen::Vec3(-12.0f);
+    ASSERT_TRUE(lights.Update(moving, light));
+    lights.WriteUniforms(snapshot);
+    EXPECT_EQ(LightCandidates(snapshot, edge) & 0xc0000003u, 3u);
+    EXPECT_EQ(LightCandidates(snapshot, light.position) & 0xc0000003u, 0x40000003u);
+
+    // An unrepresentable extent must leave the full list available.
+    light.range = std::numeric_limits<float>::max();
+    ASSERT_TRUE(lights.Update(moving, light));
+    lights.WriteUniforms(snapshot);
+    EXPECT_EQ(LightCandidates(snapshot, edge), 0x7fffffffu);
+}
+
 TEST(SceneLightingTests, EnforcesCapacityWithoutReusingRemovedIds)
 {
     zen::rc::SceneLights lights;

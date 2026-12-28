@@ -19,6 +19,10 @@ TEST_F(RenderCoreTest, GraphicsVariantsSwitchShaderBindingsAndPushConstantsWithi
         for (uint32_t index : {0u, variant, 0u})
         {
             encoder.SetPipelineVariant(index);
+            if (index == variant)
+            {
+                encoder.SetShaderValue("value", uint32_t(42));
+            }
             encoder.SetPushConstants(index);
             encoder.DrawIndexed(3, 1, 0, 0, 0);
         }
@@ -28,6 +32,7 @@ TEST_F(RenderCoreTest, GraphicsVariantsSwitchShaderBindingsAndPushConstantsWithi
     EXPECT_EQ(rhi->graphics.renderingCount, 1u);
     ASSERT_EQ(rhi->graphics.indexedPipelines.size(), 3u);
     ASSERT_EQ(rhi->graphics.pushConstantPipelines.size(), 3u);
+    // The clean switch reuses the pass binding. Switching back after the override restores it.
     ASSERT_EQ(rhi->graphics.values.size(), 3u);
     ASSERT_EQ(rhi->graphics.boundArrayIndices.size(), 1u);
     EXPECT_EQ(rhi->graphics.boundArrayIndices[0], 3u);
@@ -40,7 +45,7 @@ TEST_F(RenderCoreTest, GraphicsVariantsSwitchShaderBindingsAndPushConstantsWithi
         uint32_t value = 0;
         ASSERT_EQ(rhi->graphics.values[index].size(), sizeof(value));
         std::memcpy(&value, rhi->graphics.values[index].data(), sizeof(value));
-        EXPECT_EQ(value, 17u);
+        EXPECT_EQ(value, index == 1 ? 42u : 17u);
     }
     device->DestroyBuffer(geometry);
 }
