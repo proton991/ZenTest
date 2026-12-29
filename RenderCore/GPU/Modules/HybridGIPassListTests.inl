@@ -554,19 +554,38 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                 EXPECT_EQ(passes.find("PerPixelReSTIR,"), std::string::npos);
                 // All six frames use the cache and ReSTIR, with no lighting edit
                 // requiring both traces before the cache can resolve.
-                const bool  fused    = device->GetGPUInfo().rayTracing.invocationReorder != RHIShaderInvocationReorder::eNone;
-                const bool  specular = settings.lighting.specularOcclusion;
-                const char* diffuse  = fused ? "PerPixelDiffuseLighting" : "PerPixelDiffuseShade";
+                const bool fused    = device->GetGPUInfo().rayTracing.invocationReorder != RHIShaderInvocationReorder::eNone;
+                const bool specular = settings.lighting.specularOcclusion;
+                // Only the second frame has eligible full-rate, stable history.
+                // Material edits and a fractional receiver grid use native passes.
+                const RHIGPUInfo& gpu      = device->GetGPUInfo();
+                const char*       disabled = std::getenv("ZEN_DISABLE_SURFACE_GI");
+                const bool        enabled  = disabled == nullptr || std::string_view(disabled) != "1";
+                const bool        surface  = step == 1 && fused && enabled && gpu.rayTracing.indirect
+                                          && gpu.supportComputeSubgroupBallot && gpu.supportBufferInt64Atomics
+                                          && gpu.IsTraceRaysWithinLimits(side * side, 1u, 1u)
+                                          && gpu.maxStorageBufferRange >= ZEN_SURFACE_SLOTS * ZEN_SURFACE_RECORD_BYTES;
+                const char* diffuse = surface ? "SurfaceTrace" : (fused ? "PerPixelDiffuseLighting" : "PerPixelDiffuseShade");
+                // The pass list excludes transfers. Check their edges on the complete snapshot.
+                EXPECT_EQ(CountPassDependencies(*device, "SurfaceReset", "SurfaceRequest"), surface ? 1u : 0u);
+                EXPECT_EQ(
+                    CountPassDependencies(*device, "SurfaceClear", "SurfaceRequest", RDGDependencyReason::eWriteAfterWrite),
+                    surface ? 1u : 0u);
+                EXPECT_EQ(passes.find("SurfaceRequest") != std::string::npos, surface);
+                EXPECT_EQ(passes.find("SurfaceSchedule") != std::string::npos, surface);
+                EXPECT_EQ(passes.find("SurfaceTrace") != std::string::npos, surface);
+                EXPECT_EQ(passes.find("SurfaceEvaluate") != std::string::npos, surface);
+                EXPECT_EQ(passes.find("PerPixelDiffuseLighting") != std::string::npos, fused && !surface);
                 EXPECT_EQ(passes.find("PerPixelDiffuseTrace") != std::string::npos, !fused);
                 EXPECT_EQ(passes.find("PerPixelDiffuseShade") != std::string::npos, !fused);
                 EXPECT_EQ(passes.find("PerPixelSpecularTrace") != std::string::npos, !fused && specular);
                 EXPECT_EQ(passes.find("PerPixelSpecularShade") != std::string::npos, !fused && specular);
                 EXPECT_EQ(passes.find("PerPixelSpecularLighting") != std::string::npos, fused && specular);
-                EXPECT_EQ(passes.find("PerPixelReSTIRTemporal") != std::string::npos, fused);
-                const char* temporal = fused ? "PerPixelReSTIRTemporal" : diffuse;
+                EXPECT_EQ(passes.find("PerPixelReSTIRTemporal") != std::string::npos, fused && !surface);
+                const char* temporal = surface ? "SurfaceEvaluate" : (fused ? "PerPixelReSTIRTemporal" : diffuse);
                 // The first two frames have four alpha layers. Switching the same
                 // geometry to cutouts must remove both queue stages immediately.
-                const bool layered = fused && step < 2;
+                const bool layered = fused && !surface && step < 2;
                 EXPECT_EQ(passes.find("DiffuseLayerSetup") != std::string::npos, layered);
                 EXPECT_EQ(passes.find("PerPixelDiffuseLayers") != std::string::npos, layered);
                 if (layered)
@@ -574,7 +593,26 @@ TEST_P(RayQueryIntegrationTest, HybridGIFramePassListsArePinned)
                     // The indirect count and the emitted addresses must both be visible.
                     EXPECT_GE(CountPassDependencies(*device, diffuse, "PerPixelDiffuseLayers"), 2u);
                 }
-                if (fused)
+                if (surface)
+                {
+                    // The trace reads the job addresses and the paired counter,
+                    // which also supplies its indirect dispatch dimensions.
+                    EXPECT_EQ(CountPassDependencies(*device, "SurfaceRequest", "SurfaceSchedule"), 2u);
+                    EXPECT_EQ(CountPassDependencies(*device, "SurfaceRequest", "SurfaceSchedule",
+                                                    RDGDependencyReason::eWriteAfterWrite),
+                              1u);
+                    EXPECT_EQ(CountPassDependencies(*device, "SurfaceSchedule", diffuse), 2u);
+                    // Reset initializes both the table and the destination reservoir.
+                    EXPECT_EQ(CountPassDependencies(*device, "SurfaceReset", diffuse, RDGDependencyReason::eWriteAfterWrite),
+                              2u);
+                    EXPECT_TRUE(device->GetCurrentFrameRDG()->GetWarnings().empty());
+                    // Evaluation reads the updated field, receiver packets and weights.
+                    // Only the destination reservoir is updated in place.
+                    EXPECT_EQ(CountPassDependencies(*device, diffuse, temporal), 3u);
+                    EXPECT_EQ(CountPassDependencies(*device, diffuse, temporal, RDGDependencyReason::eWriteAfterWrite), 1u);
+                    EXPECT_GE(CountPassDependencies(*device, diffuse, "DiffuseCacheUpdate"), 1u);
+                }
+                else if (fused)
                 {
                     // Temporal reuse reads completed weights and updates the draw and bounce image in place.
                     const char* fresh = layered ? "PerPixelDiffuseLayers" : diffuse;

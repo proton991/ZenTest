@@ -2,7 +2,10 @@
 #include "ZenRender/Features/GBufferFeature.h"
 #include "ZenRender/Features/SceneCullingFeature.h"
 #include "ZenRender/Features/Shared/HybridGI.h"
+#include "ZenRender/Features/Shared/SurfaceIrradiance.h"
 #include "ZenRender/Renderer/ShaderPrograms.h"
+#include <cstdlib>
+#include <string_view>
 
 namespace zen::rc
 {
